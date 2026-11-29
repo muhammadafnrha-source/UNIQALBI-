@@ -1,6 +1,4 @@
 // Live profile with real Worker/Auth actions and no static placeholder data.
-import 'dart:typed_data';
-
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +11,7 @@ import 'package:uniqalbi_design_system/design_system.dart';
 import '../../app.dart';
 import '../../services/notification_service.dart';
 import '../../services/profile_repository.dart';
+import '../../utils/app_helpers.dart';
 import '../../utils/media_compressor.dart';
 import '../university/university_providers.dart';
 
@@ -25,6 +24,7 @@ class ProfileScreen extends ConsumerStatefulWidget {
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _busy = false;
+  double? _uploadProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -93,8 +93,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                             ListTile(
                               leading: const Icon(Icons.photo_camera_outlined),
                               title: const Text('Change photo'),
+                              subtitle: _uploadProgress == null
+                                  ? null
+                                  : Text('Uploading ${(_uploadProgress! * 100).round()}%'),
                               onTap: _busy ? null : () => _changePhoto(uid),
                             ),
+                            if (_uploadProgress != null)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                child: LinearProgressIndicator(value: _uploadProgress),
+                              ),
                             if (photoUrl != null)
                               ListTile(
                                 leading: const Icon(Icons.delete_outline),
@@ -213,21 +221,48 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _changePhoto(String? uid) async {
-    if (uid == null) return;
+    if (uid == null) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Sign in again to change your photo')));
+      return;
+    }
     try {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 90);
       if (picked == null) return;
-      Uint8List bytes = await picked.readAsBytes();
-      bytes = await mediaCompressor.compressImage(bytes, maxWidth: 512, maxHeight: 512);
-      setState(() => _busy = true);
-      final url = await ref.read(profileRepositoryProvider).uploadAvatar(uid, bytes, 'image/jpeg');
+      final pickedBytes = await picked.readAsBytes();
+      final fallbackMime = imageMimeForBytes(pickedBytes, fallback: picked.mimeType ?? 'image/jpeg');
+      final bytes = await mediaCompressor.compressImage(pickedBytes, maxWidth: 512, maxHeight: 512);
+      // The compressor can return the original PNG/WebP when re-encoding would
+      // make it larger, so the Content-Type must match the bytes actually sent.
+      final mimeType = imageMimeForBytes(bytes, fallback: fallbackMime);
+      if (mounted) {
+        setState(() {
+          _busy = true;
+          _uploadProgress = 0;
+        });
+      }
+      final url = await ref.read(profileRepositoryProvider).uploadAvatar(
+            uid,
+            bytes,
+            mimeType,
+            onSendProgress: (sent, total) {
+              if (mounted && total > 0) {
+                setState(() => _uploadProgress = sent / total);
+              }
+            },
+          );
+      // Persist the Worker-issued public URL, never a signed/limited one.
       await ref.read(profileRepositoryProvider).updateProfile(uid, photoUrl: url);
       ref.invalidate(currentUserDocProvider);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Photo updated')));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update photo: $e')));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _uploadProgress = null;
+        });
+      }
     }
   }
 

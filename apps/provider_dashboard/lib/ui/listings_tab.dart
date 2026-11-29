@@ -287,6 +287,7 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
   late bool _available;
   Uint8List? _localBytes;
   bool _uploading = false;
+  double? _uploadProgress;
   bool _saving = false;
   String? _error;
 
@@ -337,31 +338,46 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
     if (source == null) return;
     setState(() {
       _uploading = true;
+      _uploadProgress = 0;
       _error = null;
     });
     try {
       final file = await ImagePicker().pickImage(source: source, imageQuality: 85, maxWidth: 1600);
       if (file == null) {
-        if (mounted) setState(() => _uploading = false);
+        if (mounted) setState(() {
+          _uploading = false;
+          _uploadProgress = null;
+        });
         return;
       }
       final bytes = await file.readAsBytes();
+      const maxBytes = 10 * 1024 * 1024;
+      if (bytes.length > maxBytes) {
+        throw const WorkerApiException(0, 'UPLOAD_FAILED', 'Images must be 10 MB or smaller.');
+      }
+      final mimeType = detectImageMimeType(bytes, fallback: file.mimeType ?? 'image/jpeg');
       final url = await widget.api.uploadListingImage(
         uid: widget.uid,
         bytes: bytes,
-        mimeType: file.mimeType ?? 'image/jpeg',
+        mimeType: mimeType,
+        onSendProgress: (sent, total) {
+          if (mounted && total > 0) setState(() => _uploadProgress = sent / total);
+        },
       );
       if (mounted) {
         setState(() {
           _localBytes = bytes;
+          // Only the stable Worker-issued public URL is saved on the listing.
           _imageUrl = url;
           _uploading = false;
+          _uploadProgress = null;
         });
       }
     } catch (error) {
       if (mounted) {
         setState(() {
           _uploading = false;
+          _uploadProgress = null;
           _error = 'Image upload failed: ${_message(error)}';
         });
       }
@@ -471,6 +487,10 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
                   icon: _uploading ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.image_outlined),
                   label: Text(_uploading ? 'Uploading…' : (_imageUrl.isEmpty ? 'Add image' : 'Change image')),
                 ),
+                if (_uploading && _uploadProgress != null) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: _uploadProgress),
+                ],
                 if (_localBytes != null || _imageUrl.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 10),

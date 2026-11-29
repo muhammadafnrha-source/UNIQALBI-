@@ -107,9 +107,18 @@
       { "fieldPath": "status", "order": "ASCENDING" },
       { "fieldPath": "createdAt", "order": "ASCENDING" }
     ]},
+    { "collectionGroup": "community_comments", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "postId", "order": "ASCENDING" },
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "ASCENDING" }
+    ]},
     { "collectionGroup": "community_reactions", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "postId", "order": "ASCENDING" },
       { "fieldPath": "userId", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "community_reactions", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "postId", "order": "ASCENDING" },
+      { "fieldPath": "universityId", "order": "ASCENDING" }
     ]},
     { "collectionGroup": "users", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "universityId", "order": "ASCENDING" },

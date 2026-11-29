@@ -21,9 +21,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
   @override
   Widget build(BuildContext context) {
     final page = ref.watch(comingSoonPageProvider(widget.serviceKey));
-    final email = ref.watch(currentUserDocProvider).value?.data()?['email'] as String? ?? '';
-    final title = page.value?['title'] as String? ?? _fallbackTitle;
-    final description = page.value?['description'] as String? ?? 'Coming soon';
+    // Worker/Firestore values are dynamic; toString keeps malformed payloads
+    // from throwing a cast before `when` can render a proper state.
+    final email = ref.watch(currentUserDocProvider).value?.data()?['email']?.toString() ?? '';
+    final title = page.value?['title']?.toString() ?? _fallbackTitle;
+    final description = page.value?['description']?.toString() ?? 'Coming soon';
     final enabled = page.value?['enabled'] != false;
 
     return Scaffold(

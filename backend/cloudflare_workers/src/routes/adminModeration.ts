@@ -18,6 +18,7 @@ import {
   listDocuments,
   patchDocument,
 } from "../services/firestoreDocs";
+import { disableAuthUser } from "../services/adminAuth";
 
 type App = Hono<{ Bindings: Env; Variables: Variables }>;
 
@@ -26,6 +27,7 @@ const QUEUE_COLLECTIONS: Record<string, string> = {
   posts: "community_posts",
   comments: "community_comments",
   uniqsnap: "uniqsnap",
+  deletions: "deletion_requests",
 };
 
 const MODERATION_STATUSES = [
@@ -102,6 +104,7 @@ function targetPatch(
 ) {
   const targetId = targetOverride ?? doc.targetId ?? doc.postId ?? doc.commentId ?? doc.id;
   if (!targetId) return null;
+  if (queue === "deletions") return null; // handled explicitly in resolveModeration
   if (queue === "reports") {
     const type = String(doc.targetType ?? doc.type ?? "post").toLowerCase();
     if (!["post", "comment", "uniqsnap", "snap"].includes(type)) return null;
@@ -143,6 +146,21 @@ async function resolveModeration(c: any, queue: string, moderationId: string) {
     updatedAt: new Date().toISOString(),
   };
   await patchDocument(c.env, `${collection}/${encodeURIComponent(moderationId)}`, values);
+
+  // Account deletion requests are a real moderation queue: approving one
+  // disables the Firebase Auth user and closes the client profile record.
+  if (queue === "deletions" && status && ["actioned", "resolved", "removed"].includes(status)) {
+    const uid = String(normalized.targetId ?? normalized.userId ?? "");
+    if (!uid) throw Errors.validation("Deletion request has no target user");
+    await disableAuthUser(c.env, uid);
+    await patchDocument(c.env, `users/${encodeURIComponent(uid)}`, {
+      status: "deleted",
+      deletionCompletedAt: now,
+      deletionRequestId: moderationId,
+      updatedBy: user.uid,
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
   if (status) {
     const patch = targetPatch(queue, normalized, status, body.targetId, body.action);

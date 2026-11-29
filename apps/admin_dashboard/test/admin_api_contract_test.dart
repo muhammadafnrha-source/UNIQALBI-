@@ -94,6 +94,43 @@ void main() {
       );
     });
 
+    test('createProvider posts body and returns one-time temporary password', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{
+          'uid': 'provider-1',
+          'status': 'pending',
+          'approved': false,
+          'temporaryPassword': 'TempPass123!',
+        },
+      });
+
+      final result = await api.createProvider(
+        email: 'provider@example.test',
+        displayName: 'Provider One',
+        phone: '0771234567',
+        universityId: 'uni-a',
+        serviceCategoryKeys: <String>['food'],
+        temporaryPassword: 'TempPass123!',
+      );
+
+      expect(result['uid'], 'provider-1');
+      expect(result['temporaryPassword'], 'TempPass123!');
+      final request = adapter.requests.single;
+      expect(request.method, 'POST');
+      expect(request.path, '/admin/providers');
+      expect(
+        request.data,
+        equals(<String, dynamic>{
+          'email': 'provider@example.test',
+          'displayName': 'Provider One',
+          'phone': '0771234567',
+          'universityId': 'uni-a',
+          'serviceCategoryKeys': <String>['food'],
+          'temporaryPassword': 'TempPass123!',
+        }),
+      );
+    });
+
     test('getConfig unwraps Worker values and scopes by university', () async {
       adapter.enqueueJson(<String, dynamic>{
         'data': <String, dynamic>{
@@ -235,6 +272,23 @@ void main() {
       expect(request.extra['skipAuth'], isTrue);
       expect(request.headers['Authorization'], isNull);
       expect(request.data, isA<Uint8List>());
+    });
+
+    test('uploadBytes forwards progress without forwarding the token', () async {
+      adapter.enqueueJson(<String, dynamic>{'ok': true});
+
+      await api.uploadBytes(
+        uploadUrl: 'https://r2.example.test/put',
+        bytes: Uint8List.fromList(<int>[1, 2, 3]),
+        contentType: 'image/png',
+        onSendProgress: (_, __) {},
+      );
+
+      final request = adapter.requests.single;
+      expect(request.extra['skipAuth'], isTrue);
+      expect(request.headers['Authorization'], isNull);
+      expect(request.headers['Content-Type'], 'image/png');
+      expect(request.onSendProgress, isNotNull);
     });
 
     test('removePublicAsset path-encodes each storage key segment', () async {

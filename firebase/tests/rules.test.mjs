@@ -72,6 +72,15 @@ async function run() {
     await ctx.firestore().doc("community_comments/c1").set({
       postId: "post-a", authorId: "student-a", universityId: "uni-a", status: "published",
     });
+    await ctx.firestore().doc("community_comments/c2").set({
+      postId: "post-a", authorId: "student-b", universityId: "uni-b", status: "published",
+    });
+    await ctx.firestore().doc("community_reactions/r1").set({
+      postId: "post-a", userId: "student-a", universityId: "uni-a",
+    });
+    await ctx.firestore().doc("community_reactions/r2").set({
+      postId: "post-a", userId: "student-b", universityId: "uni-b",
+    });
   });
 
   const student = testEnv.authenticatedContext("student-a").firestore();
@@ -123,7 +132,7 @@ async function run() {
       senderId: "student-a",
       recipientId: "student-b",
       status: "sent",
-      r2Key: "uniqsnap/pending/student-a/snap-1.jpg",
+      r2Key: "uniqsnap/student-a/5b7c9d2e-1a3f-4b6d-8f0a-2c4e6d8f0a1b.jpg",
       createdAt: new Date(),
     }),
   );
@@ -160,6 +169,12 @@ async function run() {
   await assertFails(guest.doc("announcements/ann-draft").get());
   await assertSucceeds(guest.doc("service_listings/listing-approved").get());
   await assertFails(guest.doc("service_listings/listing-pending").get());
+  // Client streams must include the exact rule predicate in the query; an
+  // unfiltered collection read is denied as soon as a draft/inactive doc exists.
+  await assertSucceeds(student.collection("banners").where("status", "==", "active").get());
+  await assertFails(student.collection("banners").get());
+  await assertSucceeds(student.collection("announcements").where("status", "==", "published").get());
+  await assertFails(student.collection("announcements").get());
 
   // --- Worker-only writes ---
   await assertFails(student.doc("service_listings/listing-approved").update({ approvalStatus: "approved" }));
@@ -172,17 +187,30 @@ async function run() {
   await assertSucceeds(student.doc("community_posts/post-a").get());
   await assertFails(student.doc("community_posts/post-b").get());
   await assertSucceeds(student.doc("community_comments/c1").get());
+  await assertFails(student.doc("community_comments/c2").get());
+  await assertSucceeds(
+    student.collection("community_comments").where("postId", "==", "post-a").where("universityId", "==", "uni-a").get(),
+  );
+  await assertFails(
+    student.collection("community_comments").where("postId", "==", "post-a").where("universityId", "==", "uni-b").get(),
+  );
+  await assertSucceeds(
+    student.collection("community_reactions").where("postId", "==", "post-a").where("universityId", "==", "uni-a").get(),
+  );
+  await assertFails(
+    student.collection("community_reactions").where("postId", "==", "post-a").where("universityId", "==", "uni-b").get(),
+  );
   await assertSucceeds(student.doc("notifications/n1").get());
   await assertFails(student.doc("notifications/n2").get());
   await assertFails(student.doc("notifications/n1").update({ title: "forged" }));
-  await assertSucceeds(student.doc("community_reactions/r1").set({ userId: "student-a", postId: "post-a" }));
-  await assertFails(student.doc("community_reactions/r2").set({ userId: "student-b", postId: "post-a" }));
+  await assertSucceeds(student.doc("community_reactions/r3").set({ userId: "student-a", postId: "post-a" }));
+  await assertFails(student.doc("community_reactions/r4").set({ userId: "student-b", postId: "post-a" }));
   await assertSucceeds(student.doc("notification_preferences/student-a").get());
   await assertFails(student.doc("notification_preferences/student-b").get());
   await assertFails(student.doc("notification_preferences/student-a").update({ messages: false }));
   await assertFails(student.doc("notifications/broadcast-legacy").get());
 
-  console.log("Firestore rules tests: 45 checks passed");
+  console.log("Firestore rules tests: all checks passed");
 }
 
 try {

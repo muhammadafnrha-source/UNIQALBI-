@@ -7,6 +7,16 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 ENVIRONMENT = "development"
 FIREBASE_PROJECT_ID = "uniqalbi-dev"
+# Firebase Hosting targets (site IDs, not project ID). Required so browser
+# requests carrying Authorization pass the CORS preflight on all three apps.
+FIREBASE_HOSTING_SITES = "uniqalbi-student-dev,uniqalbi-admin-dev,uniqalbi-provider-dev"
+# Add custom domains here (exact origins, comma separated) when they go live.
+ALLOWED_ORIGINS = ""
+# S3 API bucket names used by presigned URLs (must match the bindings below).
+R2_PUBLIC_BUCKET = "uniqalbi-public-assets-dev"
+R2_PRIVATE_BUCKET = "uniqalbi-private-assets-dev"
+R2_COMMUNITY_BUCKET = "uniqalbi-community-media-dev"
+R2_EPHEMERAL_BUCKET = "uniqalbi-ephemeral-media-dev"
 
 # R2 buckets
 [[r2_buckets]]
@@ -40,8 +50,8 @@ crons = ["*/5 * * * *", "0 * * * *", "0 2 * * *"]
 
 [env.staging]
 name = "uniqalbi-api-staging"
-vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "uniqalbi-staging" }
+vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "uniqalbi-staging", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "" }
 
 [env.production]
 name = "uniqalbi-api-production"
-vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "uniqalbi-prod" }
+vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "uniqalbi-prod", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "" }

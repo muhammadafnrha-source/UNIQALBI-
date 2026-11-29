@@ -149,21 +149,25 @@ class NotificationService {
   final StreamController<RemoteMessage> _foreground =
       StreamController<RemoteMessage>.broadcast();
   String? _subscribedTopic;
-  bool _initialised = false;
+  Future<void>? _initFuture;
 
   /// Notification opens (tap from terminated/background state) as plain data
   /// so the shell can route with GoRouter without a circular dependency.
   Stream<Map<String, dynamic>> get opened => _opened.stream;
   Stream<RemoteMessage> get foreground => _foreground.stream;
 
-  Future<void> init() async {
-    if (_initialised) return;
-    _initialised = true;
+  /// Safe to call repeatedly: one shared future, and every failure (including
+  /// permission prompts) is swallowed so the first frame is never held up.
+  Future<void> init() {
+    return _initFuture ??= _initialise();
+  }
+
+  Future<void> _initialise() async {
     try {
       await _initLocalNotifications();
       await _listenForMessages();
       final initial = await _messaging.getInitialMessage();
-      if (initial != null) _opened.add(initial.data);
+      if (initial != null && !_opened.isClosed) _opened.add(initial.data);
     } catch (e) {
       debugPrint('Push setup failed: $e');
     }

@@ -15,11 +15,18 @@ export interface Env {
   APP_CHECK_KEY?: string;
   /** Comma-separated additional CORS origins (exact origin, no wildcards). */
   ALLOWED_ORIGINS?: string;
+  /** Firebase Hosting site IDs; each is allowed on *.web.app / *.firebaseapp.com. */
+  FIREBASE_HOSTING_SITES?: string;
   /** Set to "true" to prefer firebase-admin/auth instead of Identity Toolkit REST. */
   USE_FIREBASE_ADMIN_AUTH?: string;
   /** Optional CDN/custom-domain bases; when absent, /media/<bucket>/<key> serves the object. */
   PUBLIC_ASSETS_BASE_URL?: string;
   COMMUNITY_MEDIA_BASE_URL?: string;
+  /** S3 API bucket names. Defaults are dev-only; each environment sets its own. */
+  R2_PUBLIC_BUCKET?: string;
+  R2_PRIVATE_BUCKET?: string;
+  R2_COMMUNITY_BUCKET?: string;
+  R2_EPHEMERAL_BUCKET?: string;
 }
 
 export interface DecodedToken {

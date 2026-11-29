@@ -7,13 +7,19 @@ vi.mock("../security/r2", async (importOriginal) => {
   return { ...actual, presignPut: presignPutMock };
 });
 
-import { publicObjectUrl } from "../security/r2";
+import { publicObjectUrl, r2BucketName } from "../security/r2";
 import { storageRoutes } from "../routes/storage";
 import type { Env } from "../types";
 
 const uuid = "123e4567-e89b-12d3-a456-426614174000";
 
 describe("deterministic public object URLs", () => {
+  it("uses configured S3 bucket names with dev fallbacks", () => {
+    expect(r2BucketName({} as Env, "public")).toBe("uniqalbi-public-assets-dev");
+    expect(r2BucketName({ R2_EPHEMERAL_BUCKET: "uniqalbi-ephemeral-prod" } as Env, "ephemeral"))
+      .toBe("uniqalbi-ephemeral-prod");
+  });
+
   it("uses a configured CDN base for public and community buckets", () => {
     const env = {
       ENVIRONMENT: "test", FIREBASE_PROJECT_ID: "uniqalbi-dev",

@@ -1,4 +1,4 @@
-// Expanded moderation console: reports, posts, comments and UniqSnap queues.
+// Expanded moderation console: reports, posts, comments, UniqSnap and account deletion requests.
 // Assignments, notes and resolutions are written only through audited Worker
 // endpoints. Firestore is used for live public reads elsewhere, not writes.
 import 'package:flutter/material.dart';
@@ -17,7 +17,7 @@ class ModerationPage extends ConsumerStatefulWidget {
 }
 
 class _ModerationPageState extends ConsumerState<ModerationPage> {
-  static const _queues = <String>['reports', 'posts', 'comments', 'uniqsnap'];
+  static const _queues = <String>['reports', 'posts', 'comments', 'uniqsnap', 'deletions'];
   static const _statuses = <String>[
     'pending',
     'escalated',

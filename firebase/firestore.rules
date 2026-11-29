@@ -194,8 +194,15 @@ service cloud.firestore {
       allow delete: if isSuper() || (isSignedIn() && resource.data.authorId == uid());
     }
     match /community_reactions/{id} {
-      allow read: if isSignedIn() && resource.data.userId == uid();
-      allow create: if isSignedIn() && request.resource.data.userId == uid();
+      // Reaction docs are one-per-user-per-post. Reads are tenant-scoped by the
+      // post's university (the Student App query includes universityId), while
+      // writes remain owner-only. A userId-only read rule denied every feed
+      // reaction snapshot because the client queries by postId.
+      allow read: if isSignedIn() && (
+        isContentAdmin() || resource.data.get('universityId', null) == null || sameUniversity(resource)
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == uid()
+        && (request.resource.data.get('universityId', null) == null || isSameUniversityValue(request.resource.data.universityId));
       allow delete: if isSignedIn() && resource.data.userId == uid();
       allow update: if false;
     }

@@ -110,12 +110,13 @@ class WorkerApiClient {
     required String uid,
     required Uint8List bytes,
     required String mimeType,
+    void Function(int sent, int total)? onSendProgress,
   }) async {
     if (uid.isEmpty) {
       throw const WorkerApiException(0, 'UNAUTHORIZED', 'Sign in again before uploading an image.');
     }
     final extension = _imageExtension(mimeType);
-    final key = 'products/$uid/${_uuid()}.$extension';
+    final key = productUploadKey(uid, extension);
     final raw = await _send(
       () => _api.post<dynamic>(
         '/api/storage/upload-auth',
@@ -136,10 +137,14 @@ class WorkerApiClient {
       await _api.dio.put<void>(
         uploadUrl,
         data: bytes,
+        // `skipAuth` strips the Firebase token; the signed Content-Type must
+        // match the MIME type sent to upload-auth.
         options: Options(
+          contentType: mimeType,
           headers: <String, dynamic>{'Content-Type': mimeType},
           extra: <String, dynamic>{'skipAuth': true},
         ),
+        onSendProgress: onSendProgress,
       );
     } on DioException catch (error) {
       throw WorkerApiException(
@@ -221,7 +226,7 @@ class WorkerApiClient {
   }
 
   static String _imageExtension(String mimeType) {
-    switch (mimeType.toLowerCase()) {
+    switch (mimeType.toLowerCase().split(';').first.trim()) {
       case 'image/png':
         return 'png';
       case 'image/webp':
@@ -233,11 +238,66 @@ class WorkerApiClient {
     }
   }
 
-  static String _uuid() {
-    final random = Random.secure();
-    String hex(int length) => List<int>.generate(length, (_) => random.nextInt(256))
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return '${hex(4)}-${hex(2)}-4${hex(1)}-${(8 + random.nextInt(4)).toRadixString(16)}${hex(1)}-${hex(6)}';
+}
+
+final RegExp _productUploadUuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+
+/// Secure UUID v4 using `Random.secure()`, with no extra dependency.
+String newProductUploadUuid() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  // RFC 4122 version 4 UUID: set the version and variant bits explicitly.
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
+bool isProductUploadUuidV4(String value) =>
+    _productUploadUuidPattern.hasMatch(value.toLowerCase());
+
+/// Worker-validated product key: `products/{uid}/{uuid}.{ext}`.
+String productUploadKey(String uid, String extension, {String? nonce}) {
+  final safeUid = uid.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+  if (safeUid.isEmpty) {
+    throw const WorkerApiException(0, 'UNAUTHORIZED', 'Sign in again before uploading an image.');
   }
+  if (nonce != null && !_productUploadUuidPattern.hasMatch(nonce.toLowerCase())) {
+    throw ArgumentError.value(nonce, 'nonce', 'Expected a UUID v4 upload id');
+  }
+  final id = nonce?.toLowerCase() ?? newProductUploadUuid();
+  return 'products/$safeUid/$id.${extension.toLowerCase()}';
+}
+
+/// ImagePicker may report no MIME type on web, and compression is not used here,
+/// so detect the actual bytes before signing the presigned PUT Content-Type.
+String detectImageMimeType(List<int> bytes, {String fallback = 'image/jpeg'}) {
+  if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    return 'image/png';
+  }
+  if (bytes.length >= 12 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    return 'image/webp';
+  }
+  return fallback;
 }

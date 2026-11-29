@@ -51,8 +51,11 @@ if (-not $SkipRules) {
   }
 }
 
+# Parenthesise each element: in PowerShell the comma binds tighter than `+`,
+# so the unparenthesised form collapsed into one argument and injected the
+# second define into API_BASE_URL itself.
 $defines = @(
-  '--dart-define=API_BASE_URL=' + $ApiBaseUrl,
+  ('--dart-define=API_BASE_URL=' + $ApiBaseUrl),
   '--dart-define=APP_ENV=production'
 )
 

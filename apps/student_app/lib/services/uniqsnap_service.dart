@@ -76,7 +76,14 @@ class UniqSnapService {
   }
 
   /// Upload raw bytes directly to the presigned R2 URL (works on web and mobile).
-  Future<void> uploadBytes(String uploadUrl, Uint8List bytes, String mimeType) async {
+  /// `skipAuth` makes the auth interceptor strip the Firebase token, and the
+  /// signed `Content-Type` must equal the MIME type sent to upload-auth.
+  Future<void> uploadBytes(
+    String uploadUrl,
+    Uint8List bytes,
+    String mimeType, {
+    void Function(int sent, int total)? onSendProgress,
+  }) async {
     await _client.dio.put(
       uploadUrl,
       data: bytes,
@@ -85,6 +92,7 @@ class UniqSnapService {
         headers: {'Content-Type': mimeType},
         extra: const {'skipAuth': true},
       ),
+      onSendProgress: onSendProgress,
     );
   }
 

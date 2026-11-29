@@ -51,6 +51,15 @@ void main() {
       expect(notificationRoute({})['route'], '/home');
     });
 
+    test('notification navigation only accepts known student routes', () {
+      expect(isAllowedNotificationRoute('/orders'), isTrue);
+      expect(isAllowedNotificationRoute('/food/lunch-1'), isTrue);
+      expect(isAllowedNotificationRoute('/coming-soon/kalbi_ai'), isTrue);
+      expect(isAllowedNotificationRoute('/admin/providers'), isFalse);
+      expect(isAllowedNotificationRoute('https://evil.example/'), isFalse);
+      expect(isAllowedNotificationRoute('not a route'), isFalse);
+    });
+
     test('REST notification documents are flattened before mapping', () {
       final doc = workerDoc({
         'name': 'projects/p/databases/(default)/documents/notifications/n-1',
@@ -98,6 +107,77 @@ void main() {
       'field': 'universityId',
       'value': 'uni-42',
       'status': 'published',
+    });
+  });
+
+  group('upload key helpers', () {
+    final uuidV4Pattern = RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    );
+
+    test('profile keys use an exact secure UUID v4 filename', () {
+      final key = profileUploadKey('user-123', 'JPG');
+      final segments = key.split('/');
+      expect(segments, hasLength(3));
+      expect(segments[0], 'profiles');
+      expect(segments[1], 'user-123');
+      expect(segments.last, endsWith('.jpg'));
+      final filename = segments.last.substring(0, segments.last.length - 4);
+      expect(uuidV4Pattern.hasMatch(filename), isTrue, reason: key);
+      expect(isUploadUuidV4(filename), isTrue);
+      expect(isUploadIdPartValid(segments[1]), isTrue);
+    });
+
+    test('community keys carry the university and uid before the UUID', () {
+      final key = communityUploadKey('uni-42', 'user-123', 'png');
+      final segments = key.split('/');
+      expect(segments, hasLength(4));
+      expect(segments.take(3).toList(), ['community', 'uni-42', 'user-123']);
+      expect(segments.last, endsWith('.png'));
+      expect(isUploadUuidV4(segments.last.substring(0, segments.last.length - 4)), isTrue);
+      expect(communityUploadKey('uni/42!', 'user 123', 'jpg'),
+          startsWith('community/uni42/user123/'));
+    });
+
+    test('generated UUIDs are v4, lowercase and not reused', () {
+      final first = newUploadUuid();
+      final second = newUploadUuid();
+      expect(uuidV4Pattern.hasMatch(first), isTrue);
+      expect(uuidV4Pattern.hasMatch(second), isTrue);
+      expect(first, isNot(second));
+    });
+
+    test('upload response helpers prefer stable Worker URLs', () {
+      const publicUrl = 'https://cdn.example.test/profiles/user-123/a.jpg';
+      expect(
+        uploadPublicUrl({'data': {'publicUrl': publicUrl}}),
+        isNull,
+      );
+      expect(uploadPublicUrl({'publicUrl': '  $publicUrl  '}), publicUrl);
+      expect(uploadPublicUrl({'publicUrl': '?signature=abc'}), '?signature=abc');
+      expect(uploadPublicUrl({'publicUrl': null}), isNull);
+      expect(uploadUrlFrom({'uploadUrl': 'https://r2.example.test/put'}),
+          'https://r2.example.test/put');
+    });
+
+    test('media URLs tolerate Firestore lists and ignore empty entries', () {
+      expect(mediaUrlsFrom([' https://cdn/a.jpg ', '', null, 42]), [
+        'https://cdn/a.jpg',
+      ]);
+      expect(mediaUrlsFrom('not-a-list'), isEmpty);
+    });
+
+    test('MIME detection reflects the bytes actually uploaded', () {
+      expect(imageMimeForBytes(<int>[0xFF, 0xD8, 0xFF, 0xE0]), 'image/jpeg');
+      expect(
+        imageMimeForBytes(<int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        'image/png',
+      );
+      expect(
+        imageMimeForBytes(<int>[0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]),
+        'image/webp',
+      );
+      expect(imageMimeForBytes(const <int>[], fallback: 'image/png'), 'image/png');
     });
   });
 

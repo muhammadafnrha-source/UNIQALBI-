@@ -791,7 +791,9 @@ adminRoutes.get("/analytics/export/:collection", async (c) => {
   const collection = c.req.param("collection");
   if (!ANALYTICS_COLLECTIONS.includes(collection)) throw Errors.notFound("Unknown collection");
   const limit = Math.min(parseInt(c.req.query("limit") ?? "1000", 10) || 1000, 5000);
-  const pageToken = c.req.query("pageToken");
+  // The Admin Dashboard sends `cursor`; accept `pageToken` as the REST-native
+  // alias. Without this, page 2 silently repeats page 1 forever.
+  const pageToken = c.req.query("cursor") ?? c.req.query("pageToken");
   const params = new URLSearchParams({ pageSize: String(limit) });
   if (pageToken) params.set("pageToken", pageToken);
   const res = await privilegedFetch(c.env, `${collection}?${params.toString()}`);

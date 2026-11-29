@@ -13,6 +13,7 @@ import 'package:uniqalbi_design_system/design_system.dart';
 
 import '../../services/realtime_providers.dart';
 import '../../services/uniqsnap_service.dart';
+import '../../utils/app_helpers.dart';
 import '../../utils/media_compressor.dart';
 
 class UniqSnapCameraScreen extends ConsumerStatefulWidget {
@@ -32,6 +33,8 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
   String? _cameraError;
   Uint8List? _imageBytes;
   int _originalBytes = 0;
+  String _fallbackMimeType = 'image/jpeg';
+  double? _uploadProgress;
   String? _recipientId;
   String _recipientLabel = '';
 
@@ -100,6 +103,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         setState(() {
           _originalBytes = bytes.length;
           _imageBytes = bytes;
+          _fallbackMimeType = 'image/jpeg';
         });
       }
     } catch (e) {
@@ -118,6 +122,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         setState(() {
           _originalBytes = bytes.length;
           _imageBytes = bytes;
+          _fallbackMimeType = file.mimeType ?? imageMimeForBytes(bytes);
         });
       }
     } catch (e) {
@@ -148,17 +153,30 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
       _show('Choose a recipient first.');
       return;
     }
-    setState(() => _sending = true);
+    setState(() {
+      _sending = true;
+      _uploadProgress = 0;
+    });
     try {
       final compressed = await mediaCompressor.compressImage(bytes);
+      // Compression may keep original PNG/WebP bytes; sign and send their real
+      // MIME type so the presigned PUT header matches upload-auth.
+      final mimeType = imageMimeForBytes(compressed, fallback: _fallbackMimeType);
       final svc = ref.read(uniqsnapServiceProvider);
       final auth = await svc.requestUploadAuth(
         mediaType: 'photo',
         sizeBytes: compressed.length,
         recipientId: recipient,
-        mimeType: 'image/jpeg',
+        mimeType: mimeType,
       );
-      await svc.uploadBytes('${auth['uploadUrl']}', compressed, 'image/jpeg');
+      await svc.uploadBytes(
+        '${auth['uploadUrl']}',
+        compressed,
+        mimeType,
+        onSendProgress: (sent, total) {
+          if (mounted && total > 0) setState(() => _uploadProgress = sent / total);
+        },
+      );
       await svc.createSnap(
         snapId: '${auth['snapId']}',
         key: '${auth['key']}',
@@ -180,7 +198,12 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
     } catch (e) {
       if (mounted) _show('Send failed: $e');
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _uploadProgress = null;
+        });
+      }
     }
   }
 
@@ -406,6 +429,10 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
           const SizedBox(height: 8),
           if (_recipientId != null)
             Text('To: $_recipientLabel', style: const TextStyle(color: Color(0xFFFF6B00), fontSize: 12)),
+          if (_uploadProgress != null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: _uploadProgress),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [

@@ -59,6 +59,7 @@ class _BannersPageState extends ConsumerState<BannersPage> {
     String? imageKey = initialImageKey.isEmpty ? null : initialImageKey;
     String? dialogError;
     bool uploading = false;
+    double? uploadProgress;
     bool saving = false;
     final formKey = GlobalKey<FormState>();
 
@@ -66,19 +67,24 @@ class _BannersPageState extends ConsumerState<BannersPage> {
       if (uploading) return;
       setDialogState(() {
         uploading = true;
+        uploadProgress = 0;
         dialogError = null;
       });
       try {
         final picked = await pickImage();
         if (picked == null) {
           if (!context.mounted) return;
-          setDialogState(() => uploading = false);
+          setDialogState(() {
+            uploading = false;
+            uploadProgress = null;
+          });
           return;
         }
         const maxBytes = 10 * 1024 * 1024;
         if (picked.sizeBytes > maxBytes) {
           setDialogState(() {
             uploading = false;
+            uploadProgress = null;
             dialogError = 'Images must be 10 MB or smaller.';
           });
           return;
@@ -94,17 +100,23 @@ class _BannersPageState extends ConsumerState<BannersPage> {
           uploadUrl: ticket.uploadUrl,
           bytes: Uint8List.fromList(picked.bytes),
           contentType: picked.contentType,
+          onSendProgress: (sent, total) {
+            if (!context.mounted) return;
+            setDialogState(() => uploadProgress = total > 0 ? sent / total : null);
+          },
         );
         if (!context.mounted) return;
         setDialogState(() {
           imageUrl.text = ticket.publicUrl;
           imageKey = ticket.key;
           uploading = false;
+          uploadProgress = null;
         });
       } catch (e) {
         if (!context.mounted) return;
         setDialogState(() {
           uploading = false;
+          uploadProgress = null;
           dialogError = 'Upload failed: ${describeError(e)}';
         });
       }
@@ -206,6 +218,10 @@ class _BannersPageState extends ConsumerState<BannersPage> {
                         ),
                       ],
                     ),
+                    if (uploading && uploadProgress != null) ...[
+                      const SizedBox(height: 8),
+                      LinearProgressIndicator(value: uploadProgress),
+                    ],
                     if (imageUrl.text.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       SizedBox(

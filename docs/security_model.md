@@ -64,20 +64,20 @@ Never trust client for:
 - No Base64 in Firestore.
 
 ## 7a. v2 Hardening (verified in `uniqalbi-dev`)
-- CORS is an allowlist of Firebase Hosting origins, localhost and optional `ALLOWED_ORIGINS`; arbitrary origins are never reflected with credentials.
+- CORS is an allowlist of the project site, each `FIREBASE_HOSTING_SITES` site ID, localhost and optional `ALLOWED_ORIGINS`; arbitrary origins are never reflected with credentials. Firestore-backed apps call the Worker from `*.web.app`, so the site IDs must be configured explicitly.
 - All admin/provider mutations are audited and written by the Worker service account; clients cannot write `service_listings`, banners, announcements, provider profiles, roles, config or audit logs.
 - Student reads are constrained by Firestore rules: approved+available listings, active banners, published announcements, same-university community content, owner-only notifications/UniqSnap/profiles.
 - Upload keys are strictly validated server-side against the authenticated uid/university (`banners/{uid}/…`, `products/{uid}/…`, `profiles/{uid}/…`, `community/{universityId}/{uid}/…`, `uniqsnap/{uid}/…`); MIME/size checks apply and presigned PUTs are sent without Firebase auth headers.
 - Public URLs are deterministic (`PUBLIC_ASSETS_BASE_URL` when configured, otherwise the Worker `/media` route); private and ephemeral buckets never get public URLs.
 - UniqSnap recipient search and send validate that both users share a university.
-- Role escalation, cross-tenant reads/writes, self-approval and privileged-field edits are covered by 45 emulator rule checks.
+- Role escalation, cross-tenant reads/writes, self-approval and privileged-field edits are covered by the emulator rule suite, including the exact filtered queries used by live streams.
 
 ## 8. UniqSnap Privacy & Deletion
 
 Lifecycle (atomic, idempotent, retryable):
 1. Capture + compress client-side.
 2. Request upload auth (Workers verifies token).
-3. Upload to private R2 `ephemeral-media/uniqsnap/pending/`.
+3. Upload to private R2 `ephemeral-media/uniqsnap/{uid}/{uuid}.{ext}` (the Worker validates this exact prefix).
 4. Create Firestore `uniqsnap` doc (status: uploading→sent).
 5. Notify recipient (FCM, no media URL).
 6. Recipient requests open → Workers atomically claims (transaction: status sent/delivered → viewing, create snap_view_session).

@@ -50,6 +50,25 @@ void main() {
     expect(navigationFor('content_moderator').map((n) => n.path), contains('/moderation'));
   });
 
+  test('providers nav matches backend admin roles', () {
+    final providerNav =
+        adminNavigation.firstWhere((item) => item.path == '/providers');
+    expect(
+      providerNav.roles,
+      equals(<String>{
+        roleSuperAdmin,
+        rolePlatformAdmin,
+        roleUniversityAdmin,
+      }),
+    );
+    expect(canAccessRoute(roleOperationsManager, '/providers'), isFalse);
+    expect(
+      navigationFor(roleOperationsManager).map((n) => n.path),
+      isNot(contains('/providers')),
+    );
+    expect(canAccessRoute(roleUniversityAdmin, '/providers'), isTrue);
+  });
+
   testWidgets('AdminCharts renders bars for supplied data', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: AdminCharts(data: {'users': 3, 'orders': 7})),

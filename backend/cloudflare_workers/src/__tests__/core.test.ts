@@ -67,6 +67,24 @@ describe("rateLimit", () => {
     await rateLimit({ windowSec: 60, max: 1, keyPrefix: "u" })(c, async () => {});
     expect([...kv.store.keys()][0]).toContain("user-42");
   });
+
+  it("does not fail a request when the KV write is rate limited", async () => {
+    const headers: Record<string, string> = { "CF-Connecting-IP": "5.6.7.8" };
+    const kv = {
+      get: async () => null,
+      put: async () => { throw new Error("429 Too Many Requests"); },
+    };
+    const c = {
+      req: { header: (name: string) => headers[name] },
+      env: { RATE_LIMIT: kv } as unknown as Env,
+      get: () => ({ uid: "kv-fail-user" }),
+    } as any;
+    let called = false;
+    await rateLimit({ windowSec: 60, max: 5, keyPrefix: "kv-fail" })(c, async () => {
+      called = true;
+    });
+    expect(called).toBe(true);
+  });
 });
 
 describe("health route", () => {

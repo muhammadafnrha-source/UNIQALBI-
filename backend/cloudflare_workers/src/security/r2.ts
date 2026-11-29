@@ -50,12 +50,19 @@ function s3Client(env: Env): S3Client {
   });
 }
 
-const R2_BUCKET_NAMES: Record<R2BucketName, string> = {
-  public: "uniqalbi-public-assets-dev",
-  private: "uniqalbi-private-assets-dev",
-  community: "uniqalbi-community-media-dev",
-  ephemeral: "uniqalbi-ephemeral-media-dev",
-};
+/** Dev fallbacks keep local `wrangler dev` working; deployed envs set real names. */
+export function r2BucketName(env: Env, bucket: R2BucketName): string {
+  switch (bucket) {
+    case "public":
+      return env.R2_PUBLIC_BUCKET ?? "uniqalbi-public-assets-dev";
+    case "private":
+      return env.R2_PRIVATE_BUCKET ?? "uniqalbi-private-assets-dev";
+    case "community":
+      return env.R2_COMMUNITY_BUCKET ?? "uniqalbi-community-media-dev";
+    case "ephemeral":
+      return env.R2_EPHEMERAL_BUCKET ?? "uniqalbi-ephemeral-media-dev";
+  }
+}
 
 export async function presignPut(
   env: Env,
@@ -66,7 +73,7 @@ export async function presignPut(
 ): Promise<string> {
   const client = s3Client(env);
   const cmd = new PutObjectCommand({
-    Bucket: R2_BUCKET_NAMES[bucket],
+    Bucket: r2BucketName(env, bucket),
     Key: key,
     ContentType: contentType,
   });
@@ -81,7 +88,7 @@ export async function presignGet(
 ): Promise<string> {
   const client = s3Client(env);
   const cmd = new GetObjectCommand({
-    Bucket: R2_BUCKET_NAMES[bucket],
+    Bucket: r2BucketName(env, bucket),
     Key: key,
   });
   return getSignedUrl(client, cmd, { expiresIn });
@@ -93,7 +100,7 @@ export async function deleteObject(env: Env, bucket: R2BucketName, key: string):
   // also attempt via s3 for consistency (no-op if already gone)
   try {
     const client = s3Client(env);
-    await client.send(new DeleteObjectCommand({ Bucket: R2_BUCKET_NAMES[bucket], Key: key }));
+    await client.send(new DeleteObjectCommand({ Bucket: r2BucketName(env, bucket), Key: key }));
   } catch {
     /* ignore */
   }

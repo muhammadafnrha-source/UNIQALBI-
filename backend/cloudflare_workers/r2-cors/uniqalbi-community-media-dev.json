@@ -1,0 +1,19 @@
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": [
+          "https://uniqalbi-student-dev.web.app",
+          "https://uniqalbi-admin-dev.web.app",
+          "https://uniqalbi-provider-dev.web.app",
+          "http://localhost:8787",
+          "http://localhost:5173"
+        ],
+        "methods": ["GET", "PUT", "DELETE", "HEAD"],
+        "headers": ["content-type", "authorization", "x-amz-*"]
+      },
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3600
+    }
+  ]
+}

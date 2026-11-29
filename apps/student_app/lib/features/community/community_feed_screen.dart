@@ -1,12 +1,19 @@
 // Same-university realtime feed. Reads are Firestore snapshots; every write
 // goes through the Worker so author/university/parent are validated server-side.
+import 'dart:typed_data';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:uniqalbi_design_system/design_system.dart';
 
+import '../../services/api_client_provider.dart';
 import '../../services/community_service.dart';
 import '../../services/realtime_providers.dart';
 import '../../utils/app_helpers.dart';
+import '../../utils/media_compressor.dart';
 import '../university/university_providers.dart';
 
 class CommunityFeedScreen extends ConsumerStatefulWidget {
@@ -21,6 +28,9 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
   final Set<String> _liked = <String>{};
   final Map<String, String> _reactions = <String, String>{};
   bool _posting = false;
+  Uint8List? _imageBytes;
+  String _imageMimeType = 'image/jpeg';
+  double? _uploadProgress;
 
   @override
   void dispose() {
@@ -55,6 +65,28 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
                     _posting
                         ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                         : ElevatedButton(onPressed: _createPost, child: const Text('Post')),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                  child: Row(children: [
+                    OutlinedButton.icon(
+                      onPressed: _posting ? null : _pickImage,
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                      label: const Text('Add image'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _uploadProgress != null
+                          ? LinearProgressIndicator(value: _uploadProgress)
+                          : Text(
+                              _imageBytes == null
+                                  ? 'Images are uploaded to the university bucket'
+                                  : 'Image ready (${(_imageBytes!.length / 1024).toStringAsFixed(0)} KB)',
+                              style: const TextStyle(fontSize: 11),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                    ),
                   ]),
                 ),
                 Expanded(
@@ -109,6 +141,7 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(content, style: const TextStyle(fontSize: 15)),
           ),
+          _mediaStrip(post),
           if (_reactions.containsKey(id))
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -152,20 +185,137 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
     );
   }
 
+  Widget _mediaStrip(Map<String, dynamic> post) {
+    final urls = mediaUrlsFrom(post['mediaUrls']);
+    if (urls.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: SizedBox(
+        height: 140,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: urls.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (_, index) => ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: CachedNetworkImage(
+              imageUrl: urls[index],
+              width: 180,
+              height: 140,
+              fit: BoxFit.cover,
+              placeholder: (_, __) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              errorWidget: (_, __, ___) => Container(
+                width: 180,
+                height: 140,
+                color: Colors.grey.shade200,
+                child: const Icon(Icons.broken_image_outlined),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+      if (picked == null || !mounted) return;
+      final rawBytes = await picked.readAsBytes();
+      final fallbackMime = imageMimeForBytes(rawBytes, fallback: picked.mimeType ?? 'image/jpeg');
+      final compressed = await mediaCompressor.compressImage(rawBytes, maxWidth: 1280, maxHeight: 1280);
+      if (!mounted) return;
+      setState(() {
+        _imageBytes = compressed;
+        _imageMimeType = imageMimeForBytes(compressed, fallback: fallbackMime);
+      });
+    } catch (e) {
+      _showError('Could not attach image: $e');
+    }
+  }
+
   Future<void> _createPost() async {
     final content = _postCtrl.text.trim();
     final universityId = ref.read(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
-    if (content.isEmpty || universityId.isEmpty) return;
-    setState(() => _posting = true);
-    try {
-      await ref.read(communityServiceProvider).createPost(content: content, universityId: universityId);
-      _postCtrl.clear();
-      ref.invalidate(communityPostsStreamProvider(universityId));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not post: $e')));
-    } finally {
-      if (mounted) setState(() => _posting = false);
+    if (content.isEmpty || universityId.isEmpty) {
+      _showError('Write something and select your university before posting.');
+      return;
     }
+    final bytes = _imageBytes;
+    final uid = bytes == null ? null : ref.read(authUidProvider).value;
+    if (bytes != null && uid == null) {
+      _showError('Sign in again to upload an image.');
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _posting = true;
+        _uploadProgress = bytes == null ? null : 0;
+      });
+    }
+    try {
+      String? publicUrl;
+      if (bytes != null) {
+        final mimeType = _imageMimeType;
+        final key = communityUploadKey(universityId, uid!, extensionForMime(mimeType));
+        final api = ref.read(apiClientProvider);
+        final auth = await api.post('/api/storage/upload-auth', data: {
+          'bucket': 'community',
+          'key': key,
+          'contentType': mimeType,
+          'sizeBytes': bytes.length,
+        });
+        final payload = (auth.data as Map?)?['data'] as Map? ?? const {};
+        final uploadUrl = uploadUrlFrom(payload) ?? '';
+        if (uploadUrl.isEmpty) {
+          throw StateError('Upload URL missing from upload-auth response');
+        }
+        try {
+          await api.dio.put(
+            uploadUrl,
+            data: bytes,
+            options: Options(contentType: mimeType, extra: const {'skipAuth': true}),
+            onSendProgress: (sent, total) {
+              if (mounted && total > 0) setState(() => _uploadProgress = sent / total);
+            },
+          );
+        } on DioException catch (e) {
+          throw StateError(
+            'Image upload failed (${e.response?.statusCode ?? 0}): ${e.message ?? 'network error'}',
+          );
+        }
+        // A signed URL must never be stored on the post: it expires.
+        publicUrl = uploadPublicUrl(payload);
+        if (publicUrl == null) {
+          throw StateError('Worker did not return a public image URL');
+        }
+      }
+
+      final result = await ref.read(communityServiceProvider).createPost(
+            content: content,
+            universityId: universityId,
+            mediaUrls: publicUrl == null ? null : <String>[publicUrl],
+          );
+      _postCtrl.clear();
+      if (mounted) setState(() => _imageBytes = null);
+      ref.invalidate(communityPostsStreamProvider(universityId));
+      if (result['queued'] == true) {
+        _showError('Post saved offline; it will sync when you reconnect.');
+      }
+    } catch (e) {
+      _showError('Could not post: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _posting = false;
+          _uploadProgress = null;
+        });
+      }
+    }
+  }
+
+  void _showError(String message) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _toggleLike(String id, bool liked) async {

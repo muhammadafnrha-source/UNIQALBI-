@@ -121,21 +121,27 @@ userRoutes.patch("/", async (c) => {
 
 userRoutes.post("/delete-request", async (c) => {
   const user = c.get("user");
-  // Create a deletion request record; actual deletion is a scheduled/admin process
+  // The Admin moderation console consumes `deletion_requests` as a real queue.
+  // Include targetId/universityId so scope checks and resolution can act on the
+  // account without guessing from the request id.
   const id = crypto.randomUUID();
+  const now = new Date().toISOString();
   const doc = {
     fields: {
       id: { stringValue: id },
       userId: { stringValue: user.uid },
+      targetId: { stringValue: user.uid },
+      targetType: { stringValue: "account" },
+      universityId: user.universityId ? { stringValue: user.universityId } : { nullValue: null },
       status: { stringValue: "pending" },
-      createdAt: { timestampValue: new Date().toISOString() },
+      createdAt: { timestampValue: now },
+      updatedAt: { timestampValue: now },
     },
   };
-  const url = `https://firestore.googleapis.com/v1/projects/${c.env.FIREBASE_PROJECT_ID}/databases/(default)/documents/deletion_requests?documentId=${id}`;
-  await fetch(url, {
+  const res = await privilegedFetch(c.env, `deletion_requests?documentId=${id}`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify(doc),
   });
+  if (!res.ok) throw Errors.internal("Failed to submit deletion request");
   return c.json({ data: { id, status: "pending" } }, 202);
 });

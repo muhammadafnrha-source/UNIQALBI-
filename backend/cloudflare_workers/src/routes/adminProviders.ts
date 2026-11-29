@@ -138,7 +138,18 @@ adminProviderRoutes.post("/", async (c) => {
     universityId: body.universityId,
     fields: keys.join(","),
   });
-  return c.json({ data: { uid, status: "pending", approved: false } }, 201);
+  // Return the one-time credential exactly once; never persist it.
+  return c.json(
+    {
+      data: {
+        uid,
+        status: "pending",
+        approved: false,
+        temporaryPassword: body.temporaryPassword,
+      },
+    },
+    201,
+  );
 });
 
 adminProviderRoutes.patch("/:uid", async (c) => {

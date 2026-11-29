@@ -98,7 +98,13 @@ final serviceListingDocProvider = StreamProvider.family<ServiceListing?, String>
 });
 
 final activeBannersStreamProvider = StreamProvider<List<BannerItem>>((ref) {
-  return FirebaseFirestore.instance.collection('banners').snapshots().map((snapshot) {
+  // The security rules only expose active banners; the query must match so a
+  // single inactive banner cannot make the whole collection read permission-denied.
+  return FirebaseFirestore.instance
+      .collection('banners')
+      .where('status', isEqualTo: 'active')
+      .snapshots()
+      .map((snapshot) {
     final banners = snapshot.docs
         .map(snapshotData)
         .map(BannerItem.fromJson)
@@ -110,7 +116,13 @@ final activeBannersStreamProvider = StreamProvider<List<BannerItem>>((ref) {
 });
 
 final publishedAnnouncementsStreamProvider = StreamProvider<List<Announcement>>((ref) {
-  return FirebaseFirestore.instance.collection('announcements').snapshots().map((snapshot) {
+  // Rules expose only published announcements. Filtering in the query (not
+  // just in .map) is required; otherwise one draft denies the entire read.
+  return FirebaseFirestore.instance
+      .collection('announcements')
+      .where('status', isEqualTo: 'published')
+      .snapshots()
+      .map((snapshot) {
     final announcements = snapshot.docs
         .map(snapshotData)
         .map(Announcement.fromJson)
@@ -145,10 +157,17 @@ final communityPostsStreamProvider =
 
 final communityCommentsStreamProvider =
     StreamProvider.family<List<Map<String, dynamic>>, String>((ref, postId) {
-  if (postId.isEmpty) return Stream.value(const <Map<String, dynamic>>[]);
+  final universityId = ref.watch(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
+  if (postId.isEmpty || universityId.isEmpty) {
+    return Stream.value(const <Map<String, dynamic>>[]);
+  }
+  // Rules permit comments from the signed-in university only. The query has to
+  // include that constraint; a postId-only read can match another tenant and is
+  // rejected by Firestore before any document is returned.
   return FirebaseFirestore.instance
       .collection('community_comments')
       .where('postId', isEqualTo: postId)
+      .where('universityId', isEqualTo: universityId)
       .snapshots()
       .map((snapshot) {
     final comments = snapshot.docs
@@ -166,10 +185,16 @@ final communityCommentsStreamProvider =
 
 final communityReactionsStreamProvider =
     StreamProvider.family<List<Map<String, dynamic>>, String>((ref, postId) {
-  if (postId.isEmpty) return Stream.value(const <Map<String, dynamic>>[]);
+  final universityId = ref.watch(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
+  if (postId.isEmpty || universityId.isEmpty) {
+    return Stream.value(const <Map<String, dynamic>>[]);
+  }
+  // Reaction docs are owner-only for writes, but reads are tenant-scoped by the
+  // post's university. Include the tenant filter so the snapshot is allowed.
   return FirebaseFirestore.instance
       .collection('community_reactions')
       .where('postId', isEqualTo: postId)
+      .where('universityId', isEqualTo: universityId)
       .snapshots()
       .map((snapshot) => snapshot.docs.map(snapshotData).toList());
 });

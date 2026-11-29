@@ -21,6 +21,9 @@ class UniQalbiApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Any uncaught build/layout exception renders a visible red error state
+    // instead of Flutter's grey error screen (or an apparently blank page).
+    ErrorWidget.builder = _globalErrorBuilder;
     final router = ref.watch(appRouterProvider);
     final themeMode = ref.watch(themeModeProvider);
     // Start background replay of writes that were queued while offline.
@@ -49,6 +52,19 @@ class UniQalbiApp extends ConsumerWidget {
       ],
     );
   }
+}
+
+Widget _globalErrorBuilder(FlutterErrorDetails details) {
+  final message = details.exceptionAsString();
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Material(
+      color: const Color(0xFFFFEBEE),
+      child: ErrorState(
+        message: 'Something went wrong: $message',
+      ),
+    ),
+  );
 }
 
 /// Wires FCM topic selection and notification opens to GoRouter. Kept as a

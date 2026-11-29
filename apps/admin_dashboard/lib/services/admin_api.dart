@@ -294,12 +294,14 @@ class AdminApi {
     required String uploadUrl,
     required Uint8List bytes,
     required String contentType,
+    void Function(int sent, int total)? onSendProgress,
   }) =>
       dio.put<void>(
         uploadUrl,
         data: bytes,
         // A presigned R2 URL must never receive the admin Firebase token.
         options: Options(contentType: contentType, extra: const <String, dynamic>{'skipAuth': true}),
+        onSendProgress: onSendProgress,
       );
 
   /// Removes a previously uploaded public banner asset. Best-effort: callers

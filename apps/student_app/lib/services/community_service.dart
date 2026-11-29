@@ -22,12 +22,14 @@ class CommunityService {
     required String content,
     required String universityId,
     String scope = 'university',
+    List<String>? mediaUrls,
   }) async {
     try {
       return await _cache.write('POST', '/api/community/posts', body: {
         'content': content,
         'scope': scope,
         'universityId': universityId,
+        if (mediaUrls != null && mediaUrls.isNotEmpty) 'mediaUrls': List<String>.from(mediaUrls),
       });
     } on WriteQueuedException catch (e) {
       return {'queued': true, 'queueId': e.queueId};

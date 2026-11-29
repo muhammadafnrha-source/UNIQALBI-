@@ -18,12 +18,13 @@ vi.mock("../services/adminAuth", () => ({
 }));
 
 import {
+  auditMutation,
   createDocument,
   getDocument,
   listDocuments,
   patchDocument,
 } from "../services/firestoreDocs";
-import { resetAuthPassword, setCustomClaims } from "../services/adminAuth";
+import { disableAuthUser, resetAuthPassword, setCustomClaims } from "../services/adminAuth";
 import { adminBannerRoutes } from "../routes/adminContent";
 import { adminListingRoutes } from "../routes/adminListings";
 import { adminModerationRoutes, adminUniqSnapActionRoutes } from "../routes/adminModeration";
@@ -142,6 +143,27 @@ describe("Admin Dashboard Worker contract", () => {
     expect((patchDocument as any).mock.calls[0][2]).toMatchObject({ status: "hidden", notes: "policy" });
   });
 
+  it("approves an account deletion request by disabling the user", async () => {
+    (getDocument as any).mockResolvedValue({
+      id: "dr1",
+      universityId: "uni-a",
+      status: "pending",
+      targetId: "student-1",
+      userId: "student-1",
+      targetType: "account",
+    });
+    const res = await app.request("/moderation/deletions/dr1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "approve", notes: "verified" }),
+    }, env);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).data).toMatchObject({ id: "dr1", status: "actioned" });
+    expect((disableAuthUser as any).mock.calls[0]).toEqual([env, "student-1"]);
+    const userPatch = (patchDocument as any).mock.calls.find((call: any[]) => call[1] === "users/student-1");
+    expect(userPatch?.[2]).toMatchObject({ status: "deleted", deletionRequestId: "dr1" });
+  });
+
   it("supports UniqSnap hide/restrict/remove action endpoints", async () => {
     (getDocument as any).mockResolvedValue({ id: "s1", universityId: "uni-a", status: "active" });
     const res = await app.request("/uniqsnap/s1/restrict", { method: "POST" }, env);
@@ -201,5 +223,42 @@ describe("Admin Dashboard Worker contract", () => {
     expect(data.passwordReset).toBe(true);
     expect(data.temporaryPassword.length).toBeGreaterThanOrEqual(8);
     expect((resetAuthPassword as any).mock.calls[0][2]).toBe(data.temporaryPassword);
+  });
+
+  it("creates a provider and returns the one-time temporary password without persisting it", async () => {
+    (listDocuments as any).mockImplementation(async (_env: unknown, path: string) =>
+      path.startsWith("universities") ? [{ id: "uni-a", status: "active" }] : [],
+    );
+    const temporaryPassword = "TempPass123!";
+    const res = await app.request(
+      "/providers",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "provider@example.com",
+          temporaryPassword,
+          displayName: "Provider One",
+          universityId: "uni-a",
+          serviceCategoryKeys: ["food"],
+        }),
+      },
+      env,
+    );
+    expect(res.status).toBe(201);
+    const data = ((await res.json()) as any).data;
+    expect(data).toMatchObject({
+      uid: "new-provider",
+      status: "pending",
+      approved: false,
+      temporaryPassword,
+    });
+
+    const serializedWrites = JSON.stringify([
+      ...(createDocument as any).mock.calls,
+      ...(patchDocument as any).mock.calls,
+      ...(auditMutation as any).mock.calls,
+    ]);
+    expect(serializedWrites).not.toContain(temporaryPassword);
   });
 });

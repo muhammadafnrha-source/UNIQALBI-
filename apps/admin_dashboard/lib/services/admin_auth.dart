@@ -96,7 +96,7 @@ const adminNavigation = <AdminNavItem>[
     roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin,
   }),
   AdminNavItem('/providers', Icons.badge, 'Providers', {
-    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin, roleOperationsManager,
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin,
   }),
   AdminNavItem('/services', Icons.apps, 'Services', platformAdminRoles),
   AdminNavItem('/listings', Icons.storefront, 'Listings Review', contentRoles),

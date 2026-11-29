@@ -24,6 +24,26 @@ async function main() {
   const health = await getJson("/health");
   check(health.status === 200, "Worker /health", `status ${health.status}`);
 
+  // Browsers send this preflight before any request carrying Authorization.
+  // A missing allow-origin here is the exact XHR onError reported by the apps.
+  for (const [name, url] of Object.entries(WEB)) {
+    const origin = new URL(url).origin;
+    const res = await fetch(`${API}/api/notifications`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: origin,
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization,content-type,x-firebase-appcheck",
+      },
+    });
+    check(
+      res.status === 204 && res.headers.get("access-control-allow-origin") === origin &&
+        (res.headers.get("access-control-allow-headers") ?? "").toLowerCase().includes("authorization"),
+      `${name} CORS preflight`,
+      `allow-origin ${res.headers.get("access-control-allow-origin") ?? "none"}`,
+    );
+  }
+
   const universities = await getJson("/universities");
   check(universities.status === 200 && Array.isArray(universities.body?.data ?? universities.body), "Public universities", `status ${universities.status}`);
 
@@ -45,6 +65,11 @@ async function main() {
     const js = await jsRes.text();
     const expected = name === "student" ? "food_categories" : name === "admin" ? "banners" : "serviceCategoryKeys";
     check(jsRes.status === 200 && js.includes(expected), `${name} bundle contains latest code`, `expected "${expected}"`);
+    // A malformed -dart-define splat used to append the APP_ENV argument to
+    // API_BASE_URL, which made every authenticated browser call hit a bogus host.
+    const exactApi = `"${API.replace(/\/$/, "")}"`;
+    check(js.includes(exactApi), `${name} bundle embeds the exact Worker URL`, exactApi);
+    check(!js.includes(`${API.replace(/\/$/, "")} --dart-define`), `${name} bundle has no injected define text`);
   }
 }
 

@@ -1,6 +1,8 @@
 // apps/student_app/lib/router/app_router.dart
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uniqalbi_design_system/design_system.dart';
 import '../features/splash/splash_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/register_screen.dart';
@@ -47,5 +49,15 @@ GoRouter buildRouter(Ref ref) {
       GoRoute(path: '/profile', builder: (_, __) => const ProfileScreen()),
       GoRoute(path: '/coming-soon/:key', builder: (_, s) => ComingSoonScreen(serviceKey: s.pathParameters['key']!)),
     ],
+    errorBuilder: (context, state) {
+      final detail = state.error == null ? '' : ' ${state.error}';
+      return Scaffold(
+        appBar: const GlassAppBar(title: 'Page unavailable'),
+        body: ErrorState(
+          message: 'This page could not be opened: ${state.uri}$detail',
+          onRetry: () => context.go('/splash'),
+        ),
+      );
+    },
   );
 }

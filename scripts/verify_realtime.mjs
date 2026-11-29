@@ -135,6 +135,36 @@ async function main() {
     check(del.status === 200, "Test banner removed", `status ${del.status}`);
   }
 
+  // --- Announcement: Admin publish -> exact Student announcements snapshot ---
+  const announcementRes = await api(
+    "/admin/announcements",
+    idToken,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        title: "[live check] Realtime announcement",
+        body: "Admin -> Student verification",
+        universityIds: [universityId],
+        status: "published",
+      }),
+    },
+  );
+  const announcementId = announcementRes.body?.data?.id;
+  check(announcementRes.status === 201 && typeof announcementId === "string", "Admin publishes announcement", `status ${announcementRes.status}`);
+  if (announcementId) {
+    const query = await publicQuery("announcements", [fieldFilter("status", "published")]);
+    const found = Array.isArray(query.body)
+      ? query.body.some((row) => row.document?.name?.endsWith(`/${announcementId}`))
+      : false;
+    check(
+      query.status === 200 && found,
+      "Published announcement immediately matches Student snapshot query",
+      `status ${query.status}`,
+    );
+    const del = await api(`/admin/announcements/${encodeURIComponent(announcementId)}`, idToken, { method: "DELETE" });
+    check(del.status === 200, "Test announcement removed", `status ${del.status}`);
+  }
+
   // --- Listing: Admin create + approve -> exact Student listings query ---
   const createRes = await api(
     "/admin/listings",

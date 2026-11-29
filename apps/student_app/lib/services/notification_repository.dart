@@ -22,18 +22,18 @@ class NotificationsRepository {
     }
   }
 
-  /// The Worker's GET /api/notifications includes both user-targeted docs and
-  /// true broadcasts; only the latter are needed here because targeted docs
-  /// arrive through the Firestore stream. This is a one-shot load, not polling.
+  /// One-shot load of the Worker inbox. The Worker materialises legacy global
+  /// broadcasts as per-user copies (`userId` is set to the caller), so this
+  /// endpoint can return both targeted docs and broadcasts. Keep them all and
+  /// dedupe by id; the screen merges these rows with the live Firestore stream
+  /// and prefers the realtime copy. This is not polling.
   Future<List<AppNotification>> fetchBroadcasts() async {
     final response = await _api.get('/api/notifications');
-    final rows = workerDocs((response.data as Map?)?['data']);
-    return rows
-        .where((row) {
-          final userId = row['userId'] as String? ?? '';
-          return userId.isEmpty;
-        })
+    final payload = response.data is List ? response.data : (response.data as Map?)?['data'];
+    final seenIds = <String>{};
+    return workerDocs(payload)
         .map(appNotificationFromWorker)
+        .where((notification) => notification.id.isNotEmpty && seenIds.add(notification.id))
         .toList();
   }
 }

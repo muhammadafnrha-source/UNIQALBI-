@@ -8,6 +8,7 @@ import 'package:uniqalbi_shared_models/shared_models.dart';
 
 import '../../services/notification_repository.dart';
 import '../../services/realtime_providers.dart';
+import '../../utils/app_helpers.dart';
 
 class NotificationsScreen extends ConsumerStatefulWidget {
   const NotificationsScreen({super.key});
@@ -24,15 +25,40 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   Widget build(BuildContext context) {
     final own = ref.watch(ownNotificationsStreamProvider);
     final broadcasts = ref.watch(broadcastNotificationsProvider);
-    final notifications = <AppNotification>[
-      ...own.value ?? const <AppNotification>[],
-      ...broadcasts.value ?? const <AppNotification>[],
-    ]..sort((a, b) {
+
+    // The Worker also returns user-targeted copies of legacy broadcasts. Keep
+    // every id once and prefer the live Firestore copy when both sources have
+    // the same document, so read state/title changes stay authoritative.
+    final byId = <String, AppNotification>{};
+    // `value` throws for AsyncError in Riverpod 2; valueOrNull keeps the good
+    // source's data available while the failed source shows its error panel.
+    for (final notification in broadcasts.valueOrNull ?? const <AppNotification>[]) {
+      byId.putIfAbsent(_keyFor(notification, byId.length), () => notification);
+    }
+    for (final notification in own.valueOrNull ?? const <AppNotification>[]) {
+      byId[_keyFor(notification, byId.length)] = notification;
+    }
+    final notifications = byId.values.toList()..sort((a, b) {
         final left = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
         final right = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
         return right.compareTo(left);
       });
     final unread = notifications.where((n) => !n.read).toList();
+
+    // A failure in one source must not hide data from the other one. Each
+    // error gets its own retry so only the failed provider is invalidated.
+    final errors = <Widget>[
+      if (own.hasError)
+        _errorPanel(
+          message: 'Could not load your notifications: ${own.error}',
+          onRetry: () => ref.invalidate(ownNotificationsStreamProvider),
+        ),
+      if (broadcasts.hasError)
+        _errorPanel(
+          message: 'Could not load broadcasts: ${broadcasts.error}',
+          onRetry: () => ref.invalidate(broadcastNotificationsProvider),
+        ),
+    ];
 
     return Scaffold(
       appBar: GlassAppBar(
@@ -52,19 +78,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(_actionError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ),
+          ...errors,
           if (own.isLoading || broadcasts.isLoading)
             const Expanded(child: LoadingState())
-          else if (own.hasError && broadcasts.hasError)
-            Expanded(
-              child: ErrorState(
-                message: 'Could not load notifications: ${own.error}',
-                onRetry: () {
-                  ref.invalidate(ownNotificationsStreamProvider);
-                  ref.invalidate(broadcastNotificationsProvider);
-                },
-              ),
-            )
-          else if (notifications.isEmpty)
+          else if (notifications.isEmpty && errors.isEmpty)
             const Expanded(
               child: EmptyState(
                 title: 'No notifications yet',
@@ -72,6 +89,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                 icon: Icons.notifications_none_outlined,
               ),
             )
+          else if (notifications.isEmpty)
+            const Spacer()
           else
             Expanded(
               child: ListView.separated(
@@ -104,7 +123,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                                 ),
                       onTap: () {
                         final route = n.route;
-                        if (route.startsWith('/') && route != '/notifications') context.go(route);
+                        if (route != '/notifications' && isAllowedNotificationRoute(route)) {
+                          context.go(route);
+                        }
                       },
                     ),
                   );
@@ -112,6 +133,18 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  String _keyFor(AppNotification notification, int index) =>
+      notification.id.isEmpty ? 'no-id-$index' : notification.id;
+
+  Widget _errorPanel({required String message, required VoidCallback onRetry}) {
+    return SizedBox(
+      height: 220,
+      child: SingleChildScrollView(
+        child: ErrorState(message: message, onRetry: onRetry),
       ),
     );
   }

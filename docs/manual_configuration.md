@@ -87,7 +87,13 @@ Google Sign-In cannot be enabled purely via CLI. Complete these steps in the bro
 1. Create Cloudflare account + API token (Workers + R2).
 2. Create R2 buckets: `uniqalbi-public-assets-dev`, `uniqalbi-private-assets-dev`, `uniqalbi-community-media-dev`, `uniqalbi-ephemeral-media-dev`.
 3. Create KV namespace for rate limiting, update `wrangler.toml` id.
-4. Set secrets:
+4. Configure CORS variables in `wrangler.toml`: `FIREBASE_HOSTING_SITES` must list the Firebase Hosting **site IDs** (`uniqalbi-student-dev,uniqalbi-admin-dev,uniqalbi-provider-dev`); `ALLOWED_ORIGINS` is for custom domains only. S3 presigning uses `R2_PUBLIC_BUCKET`, `R2_PRIVATE_BUCKET`, `R2_COMMUNITY_BUCKET` and `R2_EPHEMERAL_BUCKET`, which must match the R2 bindings.
+5. Apply browser CORS to each bucket before using the upload UI:
+   ```
+   powershell -File scripts/apply_r2_cors.ps1 -Force
+   ```
+   The JSON policies live in `backend/cloudflare_workers/r2-cors/`.
+6. Set secrets:
    ```
    cd backend/cloudflare_workers
    npx wrangler secret put FIREBASE_SERVICE_ACCOUNT  # paste service-account-key.json content
@@ -95,8 +101,8 @@ Google Sign-In cannot be enabled purely via CLI. Complete these steps in the bro
    npx wrangler secret put R2_ACCESS_KEY_ID
    npx wrangler secret put R2_SECRET_ACCESS_KEY
    ```
-5. Deploy: `npx wrangler deploy`
-6. Deploy Flutter Web to Firebase Hosting:
+7. Deploy: `npx wrangler deploy`
+8. Deploy Flutter Web to Firebase Hosting:
    ```
    flutter build web --release \
      --dart-define=API_BASE_URL=https://uniqalbi-api.uniqalbi.workers.dev \
@@ -109,6 +115,10 @@ Google Sign-In cannot be enabled purely via CLI. Complete these steps in the bro
 ---
 
 ## 4. Verification Checklist
+- [ ] `node scripts/verify_live.mjs` — health, CORS for all three Hosting origins, catalogs and bundle checks
+- [ ] `node scripts/verify_snapshot_listener.mjs` — a real Firestore `onSnapshot` listener receives an Admin write (no refresh/restart)
+- [ ] `node scripts/verify_realtime.mjs` and `node scripts/smoke_admin.mjs` — audited Worker endpoints and exact Student queries
+- [ ] `node scripts/verify_r2_upload.mjs` — Worker presigned PUT plus browser-like R2 CORS preflight/PUT
 - [ ] Google Sign-In works on Android (after SHA-1 added)
 - [ ] FCM token saved to Firestore on login
 - [ ] Test push received on device

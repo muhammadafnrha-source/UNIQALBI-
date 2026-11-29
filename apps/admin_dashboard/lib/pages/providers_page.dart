@@ -11,7 +11,10 @@ import '../utils/admin_page_logic.dart';
 import '../widgets/university_filter.dart';
 
 class ProvidersPage extends ConsumerStatefulWidget {
-  const ProvidersPage({super.key});
+  final List<Map<String, dynamic>>? testCategories;
+  final List<Map<String, dynamic>>? testUniversities;
+
+  const ProvidersPage({super.key, this.testCategories, this.testUniversities});
 
   @override
   ConsumerState<ProvidersPage> createState() => _ProvidersPageState();
@@ -85,137 +88,32 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
   }
 
   Future<void> _create() async {
-    final email = TextEditingController();
-    final displayName = TextEditingController();
-    final phone = TextEditingController();
-    final password = TextEditingController();
-    String? universityId;
-    List<String> categoryKeys = [];
-    bool saving = false;
-    String? dialogError;
-    final formKey = GlobalKey<FormState>();
-
-    final created = await showDialog<bool>(
+    final result = await showDialog<_CreateProviderResult>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('Create provider account'),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextFormField(
-                      controller: email,
-                      enabled: !saving,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: const InputDecoration(labelText: 'Email'),
-                      validator: (v) => (v == null || !v.contains('@')) ? 'Enter a valid email' : null,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: displayName,
-                      enabled: !saving,
-                      decoration: const InputDecoration(labelText: 'Display name'),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: phone,
-                      enabled: !saving,
-                      decoration: const InputDecoration(labelText: 'Phone (optional)'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: password,
-                      enabled: !saving,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Temporary password',
-                        helperText: 'Shown once after creation; never stored by the dashboard.',
-                      ),
-                      validator: (v) => (v == null || v.length < 8) ? 'Use at least 8 characters' : null,
-                    ),
-                    const SizedBox(height: 16),
-                    UniversityFilter(
-                      value: universityId,
-                      enabled: !saving,
-                      width: double.maxFinite,
-                      onChanged: (value) => setDialogState(() => universityId = value),
-                    ),
-                    const SizedBox(height: 16),
-                    _CategoryPicker(
-                      selected: categoryKeys,
-                      enabled: !saving,
-                      onChanged: (value) => setDialogState(() => categoryKeys = value),
-                    ),
-                    if (dialogError != null) ...[
-                      const SizedBox(height: 8),
-                      Text(dialogError!,
-                          style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      if (!formKey.currentState!.validate()) return;
-                      if (universityId == null || universityId!.isEmpty) {
-                        setDialogState(() => dialogError = 'Select a university');
-                        return;
-                      }
-                      setDialogState(() => saving = true);
-                      try {
-                        final response = await ref.read(adminApiProvider).createProvider(
-                              email: email.text.trim(),
-                              displayName: displayName.text.trim(),
-                              phone: phone.text.trim().isEmpty ? null : phone.text.trim(),
-                              universityId: universityId!,
-                              serviceCategoryKeys: categoryKeys,
-                              temporaryPassword: password.text,
-                            );
-                        // Discard the credential immediately after the request.
-                        password.clear();
-                        if (dialogContext.mounted) Navigator.pop(dialogContext, true);
-                        await _showOneTimePassword(
-                          '${response['temporaryPassword'] ?? ''}',
-                          'Provider created',
-                        );
-                      } catch (e) {
-                        password.clear();
-                        if (dialogContext.mounted) {
-                          setDialogState(() {
-                            saving = false;
-                            dialogError = 'Could not create provider: ${describeError(e)}';
-                          });
-                        }
-                      }
-                    },
-              child: Text(saving ? 'Creating...' : 'Create'),
-            ),
-          ],
-        ),
+      builder: (dialogContext) => _CreateProviderDialog(
+        ref: ref,
+        testCategories: widget.testCategories,
+        testUniversities: widget.testUniversities,
       ),
     );
-    email.dispose();
-    displayName.dispose();
-    phone.dispose();
-    password.dispose();
-    if (created == true) await _load();
+    if (result == null || !result.created || !mounted) return;
+    if (result.temporaryPassword == null || result.temporaryPassword!.isEmpty) {
+      // A single message avoids hiding the warning behind a queued snackbar.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Provider created but no one-time password was returned. Reset the password to get a new one.',
+          ),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Provider created')),
+      );
+      await _showOneTimePassword(result.temporaryPassword!, 'Provider created');
+    }
+    await _load();
   }
 
   Future<void> _edit(Map<String, dynamic> provider) async {
@@ -244,6 +142,7 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
                     value: universityId,
                     enabled: !saving,
                     width: double.maxFinite,
+                    testUniversities: widget.testUniversities,
                     onChanged: (value) => setDialogState(() => universityId = value),
                   ),
                   const SizedBox(height: 16),
@@ -251,10 +150,12 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
                     selected: categoryKeys,
                     enabled: !saving,
                     onChanged: (value) => setDialogState(() => categoryKeys = value),
+                    testCategories: widget.testCategories,
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<String>(
                     value: status,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Status'),
                     items: const ['pending', 'active', 'suspended', 'disabled']
                         .map((s) => DropdownMenuItem(value: s, child: Text(s)))
@@ -285,7 +186,16 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
               onPressed: saving
                   ? null
                   : () async {
-                      setDialogState(() => saving = true);
+                      if (categoryKeys.isEmpty) {
+                        setDialogState(
+                          () => dialogError = 'Select at least one service category',
+                        );
+                        return;
+                      }
+                      setDialogState(() {
+                        saving = true;
+                        dialogError = null;
+                      });
                       try {
                         await ref.read(adminApiProvider).updateProvider(profile.uid, <String, dynamic>{
                           if (universityId != null) 'universityId': universityId,
@@ -294,6 +204,10 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
                           'approved': approved,
                         });
                         if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Provider updated')),
+                        );
                       } catch (e) {
                         if (dialogContext.mounted) {
                           setDialogState(() {
@@ -460,6 +374,7 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
                   width: constraints.maxWidth < 720 ? double.maxFinite : 220,
                   child: UniversityFilter(
                     value: _universityId,
+                    testUniversities: widget.testUniversities,
                     onChanged: (value) {
                       setState(() => _universityId = value);
                       _load();
@@ -471,6 +386,7 @@ class _ProvidersPageState extends ConsumerState<ProvidersPage> {
                   child: DropdownButtonFormField<String?>(
                     value: _statusFilter,
                     isDense: true,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Status', isDense: true),
                     items: const [
                       DropdownMenuItem<String?>(value: null, child: Text('All')),
@@ -577,15 +493,73 @@ class _CategoryPicker extends StatelessWidget {
   final List<String> selected;
   final bool enabled;
   final ValueChanged<List<String>> onChanged;
+  final List<Map<String, dynamic>>? testCategories;
 
   const _CategoryPicker({
     required this.selected,
     required this.enabled,
     required this.onChanged,
+    this.testCategories,
   });
+
+  Widget _buildPicker(
+    BuildContext context,
+    List<String> options,
+    Map<String, Map<String, dynamic>?> dataById,
+  ) {
+    return InputDecorator(
+      decoration: const InputDecoration(
+        labelText: 'Service categories',
+        helperText: 'Provider writes are limited to assigned categories by the Worker.',
+        border: OutlineInputBorder(),
+      ),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          ...options.map((key) {
+            final data = dataById[key];
+            return FilterChip(
+              label: Text('${data?['name'] ?? key}'),
+              selected: selected.contains(key),
+              onSelected: enabled
+                  ? (value) {
+                      final next = List<String>.from(selected);
+                      if (value) {
+                        if (!next.contains(key)) next.add(key);
+                      } else {
+                        next.remove(key);
+                      }
+                      onChanged(next);
+                    }
+                  : null,
+            );
+          }),
+          if (options.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('No service categories available'),
+            ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final injected = testCategories;
+    if (injected != null) {
+      final ids = injected
+          .map((c) => '${c['id'] ?? c['key'] ?? ''}')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final options = <String>[...selected.where((key) => !ids.contains(key)), ...ids];
+      final dataById = <String, Map<String, dynamic>?>{
+        for (final c in injected)
+          '${c['id'] ?? c['key'] ?? ''}': c,
+      };
+      return _buildPicker(context, options, dataById);
+    }
+
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance.collection('service_categories').snapshots(),
       builder: (context, snapshot) {
@@ -595,45 +569,182 @@ class _CategoryPicker extends StatelessWidget {
           ...selected.where((key) => !ids.contains(key)),
           ...ids,
         ];
-        return InputDecorator(
-          decoration: const InputDecoration(
-            labelText: 'Service categories',
-            helperText: 'Provider writes are limited to assigned categories by the Worker.',
-            border: OutlineInputBorder(),
-          ),
-          child: Wrap(
-            spacing: 8,
-            children: [
-              ...options.map((key) {
-                final data = docs
-                    .where((d) => d.id == key)
-                    .map((d) => d.data() as Map<String, dynamic>?)
-                    .firstOrNull;
-                return FilterChip(
-                  label: Text('${data?['name'] ?? key}'),
-                  selected: selected.contains(key),
-                  onSelected: enabled
-                      ? (value) {
-                          final next = List<String>.from(selected);
-                          if (value) {
-                            if (!next.contains(key)) next.add(key);
-                          } else {
-                            next.remove(key);
-                          }
-                          onChanged(next);
-                        }
-                      : null,
-                );
-              }),
-              if (options.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('No service categories available'),
-                ),
-            ],
-          ),
-        );
+        final dataById = <String, Map<String, dynamic>?>{
+          for (final doc in docs) doc.id: doc.data() as Map<String, dynamic>?,
+        };
+        return _buildPicker(context, options, dataById);
       },
+    );
+  }
+}
+
+class _CreateProviderResult {
+  const _CreateProviderResult({required this.created, this.temporaryPassword});
+
+  final bool created;
+  final String? temporaryPassword;
+}
+
+/// Owns its text controllers so they are disposed with the dialog route, not
+/// while the dismiss animation still has fields mounted.
+class _CreateProviderDialog extends StatefulWidget {
+  const _CreateProviderDialog({
+    required this.ref,
+    required this.testCategories,
+    required this.testUniversities,
+  });
+
+  final WidgetRef ref;
+  final List<Map<String, dynamic>>? testCategories;
+  final List<Map<String, dynamic>>? testUniversities;
+
+  @override
+  State<_CreateProviderDialog> createState() => _CreateProviderDialogState();
+}
+
+class _CreateProviderDialogState extends State<_CreateProviderDialog> {
+  final _email = TextEditingController();
+  final _displayName = TextEditingController();
+  final _phone = TextEditingController();
+  final _password = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+  String? _universityId;
+  List<String> _categoryKeys = [];
+  bool _saving = false;
+  String? _dialogError;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _displayName.dispose();
+    _phone.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (_universityId == null || _universityId!.isEmpty) {
+      setState(() => _dialogError = 'Select a university');
+      return;
+    }
+    if (_categoryKeys.isEmpty) {
+      setState(() => _dialogError = 'Select at least one service category');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _dialogError = null;
+    });
+    try {
+      final response = await widget.ref.read(adminApiProvider).createProvider(
+            email: _email.text.trim(),
+            displayName: _displayName.text.trim(),
+            phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+            universityId: _universityId!,
+            serviceCategoryKeys: _categoryKeys,
+            temporaryPassword: _password.text,
+          );
+      final temporaryPassword = '${response['temporaryPassword'] ?? ''}';
+      // Discard the credential immediately after the request. The dialog owns
+      // the controller, so clearing here cannot touch a disposed controller.
+      _password.clear();
+      if (mounted) {
+        Navigator.pop(
+          context,
+          _CreateProviderResult(created: true, temporaryPassword: temporaryPassword),
+        );
+      }
+    } catch (e) {
+      _password.clear();
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _dialogError = 'Could not create provider: ${describeError(e)}';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Create provider account'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextFormField(
+                  controller: _email,
+                  enabled: !_saving,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email'),
+                  validator: (v) => (v == null || !v.contains('@')) ? 'Enter a valid email' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _displayName,
+                  enabled: !_saving,
+                  decoration: const InputDecoration(labelText: 'Display name'),
+                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _phone,
+                  enabled: !_saving,
+                  decoration: const InputDecoration(labelText: 'Phone (optional)'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _password,
+                  enabled: !_saving,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Temporary password',
+                    helperText: 'Shown once after creation; never stored by the dashboard.',
+                  ),
+                  validator: (v) => (v == null || v.length < 8) ? 'Use at least 8 characters' : null,
+                ),
+                const SizedBox(height: 16),
+                UniversityFilter(
+                  value: _universityId,
+                  enabled: !_saving,
+                  width: double.maxFinite,
+                  testUniversities: widget.testUniversities,
+                  onChanged: (value) => setState(() => _universityId = value),
+                ),
+                const SizedBox(height: 16),
+                _CategoryPicker(
+                  selected: _categoryKeys,
+                  enabled: !_saving,
+                  onChanged: (value) => setState(() => _categoryKeys = value),
+                  testCategories: widget.testCategories,
+                ),
+                if (_dialogError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_dialogError!,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _submit,
+          child: Text(_saving ? 'Creating...' : 'Create'),
+        ),
+      ],
     );
   }
 }

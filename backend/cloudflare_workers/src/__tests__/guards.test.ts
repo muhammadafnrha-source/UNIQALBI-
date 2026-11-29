@@ -18,6 +18,7 @@ import { isAllowedOrigin, resolveCorsOrigin } from "../security/cors";
 const env = {
   ENVIRONMENT: "test",
   FIREBASE_PROJECT_ID: "uniqalbi-dev",
+  FIREBASE_HOSTING_SITES: "uniqalbi-student-dev,uniqalbi-admin-dev,uniqalbi-provider-dev",
   ALLOWED_ORIGINS: "https://admin.example.com",
 } as Env;
 
@@ -103,10 +104,17 @@ describe("CORS allowlist", () => {
   it("permits hosting, localhost and configured origins only", () => {
     expect(isAllowedOrigin("https://uniqalbi-dev.web.app", env)).toBe(true);
     expect(isAllowedOrigin("https://uniqalbi-dev.firebaseapp.com", env)).toBe(true);
+    // Deployed Firebase Hosting targets are named per app, not after the project.
+    expect(isAllowedOrigin("https://uniqalbi-student-dev.web.app", env)).toBe(true);
+    expect(isAllowedOrigin("https://uniqalbi-admin-dev.firebaseapp.com", env)).toBe(true);
+    expect(isAllowedOrigin("https://uniqalbi-provider-dev.web.app", env)).toBe(true);
     expect(isAllowedOrigin("http://localhost:5173", env)).toBe(true);
     expect(isAllowedOrigin("https://admin.example.com", env)).toBe(true);
     expect(isAllowedOrigin("https://evil.example.com", env)).toBe(false);
+    expect(isAllowedOrigin("https://uniqalbi-student-dev.evil.example.com", env)).toBe(false);
     expect(isAllowedOrigin(undefined, env)).toBe(false);
     expect(resolveCorsOrigin("https://evil.example.com", env)).toBeNull();
+    expect(resolveCorsOrigin("https://uniqalbi-admin-dev.web.app", env))
+      .toBe("https://uniqalbi-admin-dev.web.app");
   });
 });
