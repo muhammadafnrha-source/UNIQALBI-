@@ -1,0 +1,136 @@
+// src/routes/users.ts
+import { Hono } from "hono";
+import { z } from "zod";
+import type { Env, Variables } from "../types";
+import { Errors } from "../types";
+import { getGoogleAccessToken, SCOPES } from "../services/googleAuth";
+import { privilegedFetch } from "../services/firestore";
+
+export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
+
+const FS = (env: Env) => `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
+/** Search directory users by display name (or email) prefix for recipient pickers. */
+userRoutes.get("/search", async (c) => {
+  const q = (c.req.query("q") ?? "").trim();
+  if (q.length < 2) return c.json({ data: [] });
+  const token = await getGoogleAccessToken(c.env, SCOPES.datastore);
+  const upper = `${q}\uf8ff`;
+  const res = await fetch(`${FS(c.env)}/:runQuery`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: "users" }],
+        where: {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              { fieldFilter: { field: { fieldPath: "displayName" }, op: "GREATER_THAN_OR_EQUAL", value: { stringValue: q } } },
+              { fieldFilter: { field: { fieldPath: "displayName" }, op: "LESS_THAN_OR_EQUAL", value: { stringValue: upper } } },
+            ],
+          },
+        },
+        limit: 20,
+      },
+    }),
+  });
+  if (!res.ok) throw Errors.internal("User search failed");
+  const rows = (await res.json()) as { document?: any }[];
+  const data = rows
+    .map((r) => r.document)
+    .filter(Boolean)
+    .map((d: any) => ({
+      id: d.name?.split("/").pop(),
+      displayName: d.fields?.displayName?.stringValue ?? "",
+      email: d.fields?.email?.stringValue ?? "",
+      photoUrl: d.fields?.photoUrl?.stringValue,
+    }));
+  return c.json({ data });
+});
+
+const updateMeSchema = z.object({
+  displayName: z.string().min(1).max(80).optional(),
+  phone: z.string().max(20).optional(),
+  photoUrl: z.string().url().optional(),
+  address: z.string().max(200).optional(),
+  emergencyContact: z.string().max(100).optional(),
+  facultyId: z.string().optional(),
+  departmentId: z.string().optional(),
+  degreeProgrammeId: z.string().optional(),
+  academicYear: z.string().optional(),
+  universityId: z.string().min(1).optional(),
+});
+
+userRoutes.get("/", async (c) => {
+  const user = c.get("user");
+  // Fetch full profile from Firestore
+  const url = `https://firestore.googleapis.com/v1/projects/${c.env.FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${user.uid}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${user.rawToken}` } });
+  if (!res.ok) throw Errors.notFound("User not found");
+  const doc = await res.json();
+  return c.json({ data: doc });
+});
+
+userRoutes.patch("/", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.json();
+  const parsed = updateMeSchema.safeParse(body);
+  if (!parsed.success) throw Errors.validation("Invalid input", parsed.error.flatten());
+
+  // A student may choose a university only if it exists and is active. This
+  // check runs server-side with the Worker's service account so the user doc
+  // update cannot be used to point at an arbitrary or deleted university.
+  if (parsed.data.universityId) {
+    const universityId = encodeURIComponent(parsed.data.universityId);
+    const universityRes = await privilegedFetch(c.env, `universities/${universityId}`);
+    if (!universityRes.ok) throw Errors.validation("University not found");
+    const university = (await universityRes.json()) as {
+      fields?: { status?: { stringValue?: string } };
+    };
+    const status = university.fields?.status?.stringValue ?? "active";
+    if (status === "inactive") throw Errors.validation("University is not active");
+  }
+
+  // Build Firestore update mask
+  const fields: Record<string, unknown> = {};
+  const mask: string[] = [];
+  for (const [k, v] of Object.entries(parsed.data)) {
+    if (v === undefined) continue;
+    fields[k] = typeof v === "string" ? { stringValue: v } : v;
+    mask.push(k);
+  }
+  fields.updatedAt = { timestampValue: new Date().toISOString() };
+  mask.push("updatedAt");
+
+  // Use the service account here: the Firestore rules intentionally do not let
+  // students self-assign universityId, but this validated Worker path may do so.
+  const path = `users/${encodeURIComponent(user.uid)}?updateMask.fieldPaths=${mask.join("&updateMask.fieldPaths=")}`;
+  const res = await privilegedFetch(c.env, path, {
+    method: "PATCH",
+    body: JSON.stringify({ fields }),
+  });
+  if (!res.ok) throw Errors.internal("Failed to update profile");
+  return c.json({ data: await res.json() });
+});
+
+userRoutes.post("/delete-request", async (c) => {
+  const user = c.get("user");
+  // Create a deletion request record; actual deletion is a scheduled/admin process
+  const id = crypto.randomUUID();
+  const doc = {
+    fields: {
+      id: { stringValue: id },
+      userId: { stringValue: user.uid },
+      status: { stringValue: "pending" },
+      createdAt: { timestampValue: new Date().toISOString() },
+    },
+  };
+  const url = `https://firestore.googleapis.com/v1/projects/${c.env.FIREBASE_PROJECT_ID}/databases/(default)/documents/deletion_requests?documentId=${id}`;
+  await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify(doc),
+  });
+  return c.json({ data: { id, status: "pending" } }, 202);
+});

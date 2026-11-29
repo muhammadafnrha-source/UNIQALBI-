@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "942711889257",
+    "project_id": "uniqalbi-dev",
+    "storage_bucket": "uniqalbi-dev.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:942711889257:android:a7c5dd954c1ba7f70131f8",
+        "android_client_info": {
+          "package_name": "com.uniqalbi.student"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCv7lYR0q7zdm-P2yOkGozfpjrPcRk1G7Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

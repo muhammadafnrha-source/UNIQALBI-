@@ -1,0 +1,47 @@
+name = "uniqalbi-api"
+account_id = "b5cc9d5eb92ec6d18e3e8b69750f8a68"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ENVIRONMENT = "development"
+FIREBASE_PROJECT_ID = "uniqalbi-dev"
+
+# R2 buckets
+[[r2_buckets]]
+binding = "PUBLIC_ASSETS"
+bucket_name = "uniqalbi-public-assets-dev"
+
+[[r2_buckets]]
+binding = "PRIVATE_ASSETS"
+bucket_name = "uniqalbi-private-assets-dev"
+
+[[r2_buckets]]
+binding = "COMMUNITY_MEDIA"
+bucket_name = "uniqalbi-community-media-dev"
+
+[[r2_buckets]]
+binding = "EPHEMERAL_MEDIA"
+bucket_name = "uniqalbi-ephemeral-media-dev"
+
+# KV for rate limiting / cache
+[[kv_namespaces]]
+binding = "RATE_LIMIT"
+id = "ba90d5fe073c41d89561405309eb7565"
+
+# Cron triggers
+[triggers]
+crons = ["*/5 * * * *", "0 * * * *", "0 2 * * *"]
+
+# Secrets (set via wrangler secret put):
+# FIREBASE_SERVICE_ACCOUNT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
+# R2_ACCOUNT_ID, PAYMENT_GATEWAY_SECRET, APP_CHECK_KEY
+
+[env.staging]
+name = "uniqalbi-api-staging"
+vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "uniqalbi-staging" }
+
+[env.production]
+name = "uniqalbi-api-production"
+vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "uniqalbi-prod" }

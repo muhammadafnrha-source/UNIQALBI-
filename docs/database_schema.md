@@ -1,0 +1,335 @@
+# UniQalbi — Database Schema (Firestore)
+
+All collections live in Firestore. Monetary values stored as integer minor units (LKR cents). Timestamps are server-generated (`FieldValue.serverTimestamp()`). Every record includes `id`, `createdAt`, `updatedAt`; tenant-scoped records include `universityId`.
+
+## Core Collections
+
+### users
+```
+{
+  id, email, displayName, photoUrl, phone,
+  role: "student" | "super_admin" | ...,
+  universityId, campusId, facultyId, departmentId, degreeProgrammeId,
+  studentId, academicYear,
+  address, emergencyContact,
+  verificationStatus: "unverified"|"pending"|"verified"|"rejected",
+  status: "active"|"suspended"|"deleted",
+  createdAt, updatedAt, lastLoginAt
+}
+```
+
+### universities
+```
+{ id, name, slug, logoUrl, bannerUrl, description, location {lat,lng,address},
+  contact {phone,email,website}, emailDomains[], status, settings{}, createdAt, updatedAt }
+```
+
+### campuses
+```
+{ id, universityId, name, code, location, status, createdAt, updatedAt }
+```
+
+### faculties / departments / degree_programmes
+```
+{ id, universityId, name, code, status, createdAt, updatedAt }
+```
+
+### roles / permissions
+```
+roles: { id, name, description, permissions[], isSystem, createdAt }
+permissions: { id, key, category, description }
+user_roles (subcollection or array on user): { userId, roleId, universityId, assignedBy, createdAt }
+```
+
+### user_verifications
+```
+{ id, userId, universityId, type, documentUrls[], status, reviewedBy, reviewedAt, notes, createdAt, updatedAt }
+```
+
+## Configuration
+
+### service_categories
+```
+{ id, key, name, description, icon, bannerUrl, order, status, createdAt, updatedAt }
+```
+
+### university_services
+```
+{ id, universityId, serviceCategoryId, status, priceConfig{}, schedule{}, createdAt, updatedAt }
+```
+
+### app_config / university_config / login_config / dashboard_config
+```
+{ id, scope ("global"|"university"), universityId?, key, value, version, publishedAt, createdAt, updatedAt }
+```
+
+## Vendors & Food
+
+### vendors
+```
+{ id, userId, universityId, type ("restaurant"|"homemade"|"cafe"), name, logoUrl, bannerUrl,
+  description, status, ratingAvg, ratingCount, commissionRate, createdAt, updatedAt }
+```
+
+### food_categories
+```
+{ id, universityId?, vendorId?, name, icon, order, status, createdAt }
+```
+
+### food_items
+```
+{ id, vendorId, universityId, categoryId, name, description, imageUrl, thumbnailUrl,
+  priceMinor, promoPriceMinor?, ingredients[], allergens[], variations[], addons[],
+  availability, stock, prepTimeMinutes, mealSchedule[], status, createdAt, updatedAt }
+```
+
+### food_menus
+```
+{ id, vendorId, universityId, name, items[], schedule{}, status, createdAt, updatedAt }
+```
+
+### food_orders
+```
+{ id, universityId, studentId, vendorId, items[{foodItemId,name,qty,priceMinor,addons}],
+  subtotalMinor, chargesMinor, discountMinor, totalMinor, currency, status, paymentStatus, paymentMethod,
+  collectionPointId?, deliveryAddress?, scheduledAt?, pricingSnapshot{}, notes, createdAt, updatedAt }
+```
+
+### collection_points
+```
+{ id, universityId, name, location, managerIds[], hours{}, status, createdAt, updatedAt }
+```
+
+## Transportation
+
+### transport_providers
+```
+{ id, userId, universityId, name, status, commissionRate, createdAt, updatedAt }
+```
+
+### drivers
+```
+{ id, providerId, userId, name, licenseUrl, status, createdAt, updatedAt }
+```
+
+### vehicles
+```
+{ id, providerId, type, plateNumber, capacity, photos[], status, createdAt, updatedAt }
+```
+
+### transport_routes
+```
+{ id, universityId, providerId, origin, destination, stops[], distanceKm, status, createdAt, updatedAt }
+```
+
+### transport_schedules
+```
+{ id, routeId, vehicleId, driverId, departureAt, arrivalAt, seatCapacity, bookedSeats, fareMinor, status, createdAt, updatedAt }
+```
+
+### transport_bookings
+```
+{ id, universityId, studentId, scheduleId, seats[], totalMinor, status, paymentStatus, qrCode, createdAt, updatedAt }
+```
+
+## Accommodation
+
+### accommodation_providers
+```
+{ id, userId, universityId, name, status, createdAt, updatedAt }
+```
+
+### accommodation_listings
+```
+{ id, providerId, universityId, type, title, description, images[], facilities[], priceMinor (monthly),
+  availability, distanceKm, location, status, featured, createdAt, updatedAt }
+```
+
+### accommodation_requests
+```
+{ id, listingId, studentId, universityId, status, message, createdAt, updatedAt }
+```
+
+## Healthcare
+
+### healthcare_providers
+```
+{ id, userId, type ("hospital"|"clinic"|"pharmacy"|"doctor"), name, credentials[], status, createdAt, updatedAt }
+```
+
+### medical_listings
+```
+{ id, providerId, universityId, category, title, description, images[], status, createdAt, updatedAt }
+```
+
+### medical_appointments
+```
+{ id, studentId, providerId, universityId, scheduledAt, status, feeMinor, notes, createdAt, updatedAt }
+```
+
+## Jobs
+
+### employers
+```
+{ id, userId, companyName, logoUrl, verificationDocs[], status, createdAt, updatedAt }
+```
+
+### job_listings
+```
+{ id, employerId, universityId?, type, title, description, category, location, salaryRange, deadline, status, featured, createdAt, updatedAt }
+```
+
+### job_applications
+```
+{ id, jobId, studentId, universityId, cvUrl, coverLetter, status, createdAt, updatedAt }
+```
+
+## Community
+
+### community_posts
+```
+{ id, authorId, universityId?, scope ("university"|"global"), type ("text"|"image"|"video"|"poll"),
+  content, mediaUrls[], hashtags[], mentions[], likeCount, commentCount, status, pinned, createdAt, updatedAt }
+```
+
+### community_comments
+```
+{ id, postId, parentId?, authorId, content, likeCount, status, createdAt, updatedAt }
+```
+
+### community_reports
+```
+{ id, targetType, targetId, reporterId, reason, details, status, reviewedBy, createdAt, updatedAt }
+```
+
+### user_follows
+```
+{ id: "{followerId}_{followeeId}", followerId, followeeId, createdAt }
+```
+
+### user_blocks
+```
+{ id: "{blockerId}_{blockedId}", blockerId, blockedId, createdAt }
+```
+
+## UniqSnap
+
+### uniqsnaps
+```
+{ id, senderId, recipientId, universityId?, mediaType ("photo"|"video"), r2Key, thumbnailKey?,
+  sizeBytes, durationSec?, status, expiresAt, viewedAt?, deletionStatus, createdAt, updatedAt }
+```
+
+### snap_view_sessions
+```
+{ id, snapId, recipientId, startedAt, expiresAt, endedAt?, status, createdAt }
+```
+
+### media_assets
+```
+{ id, ownerType, ownerId, r2Key, bucket, sizeBytes, mimeType, status, createdAt }
+```
+
+### deletion_jobs
+```
+{ id, targetType, targetKey, reason, attempts, status, nextRetryAt, createdAt, updatedAt }
+```
+
+## Payments
+
+### payments
+```
+{ id, userId, universityId, referenceType, referenceId, amountMinor, currency, method, provider, providerTxnId,
+  status, webhookVerified, createdAt, updatedAt }
+```
+
+### transactions
+```
+{ id, paymentId, type, amountMinor, status, createdAt }
+```
+
+### refunds
+```
+{ id, paymentId, orderId?, amountMinor, reason, status, processedBy, createdAt, updatedAt }
+```
+
+### commissions
+```
+{ id, referenceType, referenceId, vendorId?, providerId?, rate, amountMinor, status, createdAt }
+```
+
+### coupons
+```
+{ id, code, type, value, minOrderMinor, scope, universityId?, expiresAt, usageLimit, usedCount, status, createdAt }
+```
+
+### promotions
+```
+{ id, title, description, bannerUrl, scope, universityId?, startsAt, endsAt, status, createdAt }
+```
+
+## Notifications & Support
+
+### notifications
+```
+{ id, userId?, universityId?, role?, title, body, type, data{}, read, createdAt }
+```
+
+### announcements
+```
+{ id, universityId?, scope, title, body, mediaUrl?, pinned, publishedAt, expiresAt, createdBy, createdAt }
+```
+
+### support_tickets
+```
+{ id, userId, universityId?, category, subject, description, priority, status, assignedTo, messages[], createdAt, updatedAt }
+```
+
+### reviews
+```
+{ id, targetType, targetId, userId, rating, comment, status, createdAt }
+```
+
+## Analytics & Audit
+
+### analytics_daily
+```
+{ id: "{date}_{universityId}", date, universityId?, metrics{}, createdAt, updatedAt }
+```
+
+### audit_logs
+```
+{ id, actorId, actorRole, action, targetType, targetId, metadata{}, ip?, createdAt }
+```
+
+### system_settings
+```
+{ id, key, value, updatedBy, updatedAt }
+```
+
+### coming_soon_waitlists
+```
+{ id, serviceKey, userId, email, universityId?, createdAt }
+```
+
+## Indexes
+
+Composite indexes (see firebase/firestore.indexes.json) for common queries:
+- food_orders: (universityId, status, createdAt desc)
+- food_orders: (studentId, createdAt desc)
+- transport_bookings: (studentId, createdAt desc)
+- community_posts: (scope, universityId, createdAt desc) / (scope, createdAt desc)
+- uniqsnaps: (recipientId, status, createdAt desc)
+- notifications: (userId, read, createdAt desc)
+- job_listings: (universityId, status, createdAt desc)
+- accommodation_listings: (universityId, status, priceMinor asc)
+
+## Security Rules Principles
+
+- Default deny.
+- Users can read/write only their own user doc (limited fields).
+- Tenant isolation: records with universityId require auth user's universityId match (or global role).
+- Role checks via custom claims mirror + Firestore role docs; Workers are source of truth for privileged ops.
+- Private collections (verification docs, receipts) readable only by owner + authorized admins.
+- UniqSnap media metadata readable only by sender/recipient; media access only via short-lived signed URLs from Workers.
+- No client writes to pricing, orders status transitions, payments, commissions, audit_logs.

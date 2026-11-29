@@ -1,0 +1,12 @@
+export 'src/user.dart';
+export 'src/university.dart';
+export 'src/food_item.dart';
+export 'src/food_order.dart';
+export 'src/service_category.dart';
+export 'src/uniq_snap.dart';
+export 'src/banner.dart';
+export 'src/announcement.dart';
+export 'src/food_category.dart';
+export 'src/service_listing.dart';
+export 'src/provider_profile.dart';
+export 'src/app_notification.dart';

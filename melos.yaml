@@ -1,0 +1,13 @@
+name: uniqalbi
+packages:
+  - apps/*
+  - packages/*
+scripts:
+  bootstrap:
+    run: melos bootstrap
+  analyze:
+    run: melos run analyze
+  test:
+    run: melos run test
+  build:web:
+    run: cd apps/student_app && flutter build web --release

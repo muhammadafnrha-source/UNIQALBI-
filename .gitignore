@@ -1,0 +1,28 @@
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.lock
+
+# Backend
+node_modules/
+.wrangler/
+
+# Env
+.env
+.env.*
+*.secret
+
+# OS
+.DS_Store
+Thumbs.db
+
+service-account-key.json
+firestore-debug.log
+
+.dev.vars
+
+# Generated Firebase Hosting deploy copies
+firebase/hosting/

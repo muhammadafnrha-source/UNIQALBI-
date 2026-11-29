@@ -1,0 +1,2 @@
+// accommodation module placeholder
+

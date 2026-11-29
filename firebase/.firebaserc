@@ -1,0 +1,21 @@
+{
+  "projects": {
+    "default": "uniqalbi-dev"
+  },
+  "targets": {
+    "uniqalbi-dev": {
+      "hosting": {
+        "student": [
+          "uniqalbi-student-dev"
+        ],
+        "admin": [
+          "uniqalbi-admin-dev"
+        ],
+        "provider": [
+          "uniqalbi-provider-dev"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}
