@@ -7,6 +7,14 @@ final transportServiceProvider = Provider<TransportService>((ref) {
   return TransportService(ref.watch(offlineCacheProvider));
 });
 
+final transportSchedulesProvider = FutureProvider<List<Map<String, dynamic>>>((ref) {
+  return ref.watch(transportServiceProvider).getSchedules();
+});
+
+final transportBookingsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) {
+  return ref.watch(transportServiceProvider).getBookings();
+});
+
 class TransportService {
   final OfflineCache _cache;
   TransportService(this._cache);
@@ -27,4 +35,12 @@ class TransportService {
   }
 
   Future<List<Map<String, dynamic>>> getBookings() => _cache.readList('/api/transport/bookings');
+
+  Future<void> cancelBooking(String id) async {
+    try {
+      await _cache.write('POST', '/api/transport/bookings/${Uri.encodeComponent(id)}/cancel');
+    } on WriteQueuedException {
+      // Queued for sync when connectivity returns.
+    }
+  }
 }

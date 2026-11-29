@@ -3,8 +3,19 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { Env, Variables } from "../types";
 import { Errors } from "../types";
+import { assertUniversityScope } from "../middleware/auth";
+import { privilegedFetch } from "../services/firestore";
 
 export const foodRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
+
+/** Roles allowed to manage order lifecycle (no legacy food_vendor role). */
+const ORDER_MANAGER_ROLES = [
+  "super_admin", "platform_admin", "university_admin", "operations_manager",
+] as const;
+
+function isOrderManager(role: string): boolean {
+  return (ORDER_MANAGER_ROLES as readonly string[]).includes(role);
+}
 
 const FS = (env: Env) => `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
@@ -66,6 +77,43 @@ foodRoutes.get("/items/:id", async (c) => {
   return c.json({ data: await res.json() });
 });
 
+/** Order items may reference legacy food_items or v2 service_listings IDs. */
+async function fetchOrderItem(env: Env, id: string): Promise<any> {
+  const encoded = encodeURIComponent(id);
+  const item = await privilegedFetch(env, `food_items/${encoded}`);
+  if (item.ok) return item.json();
+  const listing = await privilegedFetch(env, `service_listings/${encoded}`);
+  if (!listing.ok) return null;
+  const doc = (await listing.json()) as any;
+  const f = doc?.fields;
+  if (!f) return null;
+  if (f.approvalStatus?.stringValue !== "approved" || f.available?.booleanValue !== true) return null;
+  // Present a service listing as anorder-compatible item.
+  return {
+    ...doc,
+    fields: {
+      ...f,
+      name: f.name ?? f.title ?? { stringValue: "" },
+      status: f.status ?? { stringValue: "active" },
+    },
+  };
+}
+
+/** True when the caller owns the vendor attached to an order. */
+async function isVendorOwner(env: Env, uid: string, order: any): Promise<boolean> {
+  const f = order?.fields ?? {};
+  if (f.providerId?.stringValue === uid) return true;
+  const vendorId = f.vendorId?.stringValue as string | undefined;
+  if (!vendorId) return false;
+  const res = await privilegedFetch(env, `vendors/${encodeURIComponent(vendorId)}`);
+  if (!res.ok) return false;
+  const vendor = (await res.json()) as any;
+  return (
+    vendor.fields?.userId?.stringValue === uid ||
+    vendor.fields?.providerId?.stringValue === uid
+  );
+}
+
 // Create order
 const orderSchema = z.object({
   vendorId: z.string(),
@@ -92,8 +140,9 @@ foodRoutes.post("/orders", async (c) => {
   if (!parsed.success) throw Errors.validation("Invalid order", parsed.error.flatten());
 
   const data = parsed.data;
+  assertUniversityScope(user, data.universityId);
   // Fetch food items to validate prices (server-side)
-  const itemDocs = await Promise.all(data.items.map((it) => fetch(`${FS(c.env)}/food_items/${it.foodItemId}`).then((r) => r.json())));
+  const itemDocs = await Promise.all(data.items.map((it) => fetchOrderItem(c.env, it.foodItemId)));
   // Build price map
   let subtotalMinor = 0;
   const orderItems: any[] = [];
@@ -190,10 +239,18 @@ foodRoutes.get("/orders", async (c) => {
 });
 
 foodRoutes.get("/orders/:id", async (c) => {
+  const user = c.get("user");
   const id = c.req.param("id");
-  const res = await fetch(`${FS(c.env)}/food_orders/${id}`);
+  const res = await privilegedFetch(c.env, `food_orders/${encodeURIComponent(id)}`);
   if (!res.ok) throw Errors.notFound("Order not found");
-  return c.json({ data: await res.json() });
+  const doc = (await res.json()) as any;
+  const owner = doc.fields?.studentId?.stringValue === user.uid;
+  if (!owner && !isOrderManager(user.role) && !(await isVendorOwner(c.env, user.uid, doc))) {
+    throw Errors.forbidden();
+  }
+  const universityId = doc.fields?.universityId?.stringValue as string | undefined;
+  if (!owner) assertUniversityScope(user, universityId ?? undefined);
+  return c.json({ data: doc });
 });
 
 // Status transition (vendor/admin)
@@ -212,26 +269,28 @@ foodRoutes.patch("/orders/:id/status", async (c) => {
   const newStatus = body.status as string;
   if (!newStatus) throw Errors.validation("status required");
 
-  const res = await fetch(`${FS(c.env)}/food_orders/${id}`);
+  const res = await privilegedFetch(c.env, `food_orders/${encodeURIComponent(id)}`);
   if (!res.ok) throw Errors.notFound("Order not found");
   const doc = (await res.json()) as any;
   const cur = doc.fields?.status?.stringValue;
   if (!cur) throw Errors.internal("Missing status");
   if (!VALID_TRANSITIONS[cur]?.includes(newStatus)) throw Errors.validation(`Invalid transition ${cur} -> ${newStatus}`);
 
-  // Authorization: vendor/admin/ops. Students can only cancel own pending.
-  const isPrivileged = ["super_admin", "platform_admin", "university_admin", "operations_manager", "food_vendor"].includes(user.role);
-  if (!isPrivileged) {
+  const universityId = doc.fields?.universityId?.stringValue as string | undefined;
+  assertUniversityScope(user, universityId ?? undefined);
+  const vendorOwner = await isVendorOwner(c.env, user.uid, doc);
+  const privileged = isOrderManager(user.role) || (user.role === "provider" && vendorOwner);
+  if (!privileged) {
+    // Students may only cancel their own still-pending order.
     if (newStatus !== "cancelled") throw Errors.forbidden();
     if (doc.fields?.studentId?.stringValue !== user.uid) throw Errors.forbidden();
     if (cur !== "pending") throw Errors.validation("Can only cancel pending orders");
   }
 
   const now = new Date().toISOString();
-  const url = `${FS(c.env)}/food_orders/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
-  const r = await fetch(url, {
+  const url = `food_orders/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+  const r = await privilegedFetch(c.env, url, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: newStatus }, updatedAt: { timestampValue: now } } }),
   });
   if (!r.ok) throw Errors.internal("Failed to update status");
@@ -246,17 +305,22 @@ foodRoutes.post("/orders/:id/collect", async (c) => {
   const qr = body.qrCode as string;
   if (!qr) throw Errors.validation("qrCode required");
 
-  const res = await fetch(`${FS(c.env)}/food_orders/${id}`);
+  const res = await privilegedFetch(c.env, `food_orders/${encodeURIComponent(id)}`);
   if (!res.ok) throw Errors.notFound("Order not found");
   const doc = (await res.json()) as any;
+  const universityId = doc.fields?.universityId?.stringValue as string | undefined;
+  assertUniversityScope(user, universityId ?? undefined);
+  const canCollect =
+    isOrderManager(user.role) ||
+    (user.role === "provider" && (await isVendorOwner(c.env, user.uid, doc)));
+  if (!canCollect) throw Errors.forbidden("Only collection staff or the vendor may verify collection");
   if (doc.fields?.status?.stringValue !== "ready_for_collection") throw Errors.validation("Order not ready for collection");
 
   // Mark completed
   const now = new Date().toISOString();
-  const url = `${FS(c.env)}/food_orders/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=collectedAt&updateMask.fieldPaths=updatedAt`;
-  const r = await fetch(url, {
+  const url = `food_orders/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=collectedAt&updateMask.fieldPaths=updatedAt`;
+  const r = await privilegedFetch(c.env, url, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "completed" }, collectedAt: { timestampValue: now }, updatedAt: { timestampValue: now } } }),
   });
   if (!r.ok) throw Errors.internal("Failed to mark collected");

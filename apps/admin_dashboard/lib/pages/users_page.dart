@@ -6,6 +6,8 @@ import 'package:uniqalbi_design_system/design_system.dart';
 
 import '../services/admin_api.dart';
 import '../services/admin_auth.dart';
+import '../utils/admin_page_logic.dart';
+import '../widgets/university_filter.dart';
 
 class UsersPage extends ConsumerStatefulWidget {
   const UsersPage({super.key});
@@ -15,19 +17,15 @@ class UsersPage extends ConsumerStatefulWidget {
 }
 
 class _UsersPageState extends ConsumerState<UsersPage> {
-  static const _allRoles = <String>[
-    'student',
-    'university_admin',
-    'operations_manager',
-    'finance_manager',
-    'content_moderator',
-    'customer_support_agent',
-    'platform_admin',
-    'super_admin',
-  ];
+  // Single source of truth for role strings lives in admin_auth.dart.
+  List<String> get _allRoles {
+    final roles = allUserRoles.toList()..sort();
+    return roles;
+  }
 
   final _search = TextEditingController();
   String _query = '';
+  String? _universityId;
   String? _busyId;
 
   @override
@@ -132,12 +130,9 @@ class _UsersPageState extends ConsumerState<UsersPage> {
   Widget build(BuildContext context) {
     final sessionRole =
         ref.watch(adminAuthGateProvider.select((gate) => gate.session.role));
-    final availableRoles = List<String>.from(_allRoles);
-    if (sessionRole != 'super_admin') {
-      // The Worker rejects privileged role assignment from non-super admins.
-      availableRoles
-          .removeWhere((r) => r == 'super_admin' || r == 'platform_admin');
-    }
+    // The Worker rejects privileged role assignment from non-super admins.
+    final availableRoles =
+        _allRoles.where((role) => canAssignRole(sessionRole, role)).toList();
 
     return Padding(
       padding: const EdgeInsets.all(24),
@@ -147,14 +142,33 @@ class _UsersPageState extends ConsumerState<UsersPage> {
           const Text('Users',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
-          TextField(
-            controller: _search,
-            onChanged: (value) =>
-                setState(() => _query = value.trim().toLowerCase()),
-            decoration: const InputDecoration(
-              labelText: 'Search users',
-              prefixIcon: Icon(Icons.search),
-              isDense: true,
+          LayoutBuilder(
+            builder: (context, constraints) => Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: constraints.maxWidth < 720 ? double.maxFinite : 320,
+                  child: TextField(
+                    controller: _search,
+                    onChanged: (value) =>
+                        setState(() => _query = value.trim().toLowerCase()),
+                    decoration: const InputDecoration(
+                      labelText: 'Search users',
+                      prefixIcon: Icon(Icons.search),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: constraints.maxWidth < 720 ? double.maxFinite : 220,
+                  child: UniversityFilter(
+                    value: _universityId,
+                    onChanged: (value) => setState(() => _universityId = value),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
@@ -175,9 +189,10 @@ class _UsersPageState extends ConsumerState<UsersPage> {
                 }
                 final docs = snap.data?.docs ?? [];
                 final visible = docs.where((doc) {
-                  if (_query.isEmpty) return true;
                   final d = doc.data() as Map<String, dynamic>;
-                  return '${d['displayName'] ?? ''} ${d['email'] ?? ''} ${d['role'] ?? ''} ${d['status'] ?? ''}'
+                  if (!documentTargetsUniversity(d, _universityId)) return false;
+                  if (_query.isEmpty) return true;
+                  return '${d['displayName'] ?? ''} ${d['email'] ?? ''} ${d['role'] ?? ''} ${d['status'] ?? ''} ${d['universityId'] ?? ''}'
                       .toLowerCase()
                       .contains(_query);
                 }).toList()
@@ -191,9 +206,10 @@ class _UsersPageState extends ConsumerState<UsersPage> {
                   });
                 if (visible.isEmpty) {
                   return EmptyState(
-                    title: _query.isEmpty
+                    title: _query.isEmpty && _universityId == null
                         ? 'No users'
-                        : 'No users match "$_query"',
+                        : 'No users match the current filters',
+                    subtitle: 'Try a different university or search term.',
                     icon: Icons.people_outline,
                   );
                 }

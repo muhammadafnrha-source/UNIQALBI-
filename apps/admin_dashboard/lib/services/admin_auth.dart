@@ -9,18 +9,56 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-const adminRoles = <String>{
-  'super_admin',
-  'platform_admin',
-  'university_admin',
-  'operations_manager',
-  'finance_manager',
-  'content_moderator',
-  'customer_support_agent',
+// Exact role strings from docs/platform_contracts_v2.md. Do not trust client
+// claims for authorization; the Worker re-checks every mutation.
+const roleStudent = 'student';
+const roleProvider = 'provider';
+const roleSuperAdmin = 'super_admin';
+const rolePlatformAdmin = 'platform_admin';
+const roleUniversityAdmin = 'university_admin';
+const roleOperationsManager = 'operations_manager';
+const roleFinanceManager = 'finance_manager';
+const roleContentModerator = 'content_moderator';
+const roleCustomerSupportAgent = 'customer_support_agent';
+
+const allUserRoles = <String>{
+  roleStudent,
+  roleProvider,
+  roleSuperAdmin,
+  rolePlatformAdmin,
+  roleUniversityAdmin,
+  roleOperationsManager,
+  roleFinanceManager,
+  roleContentModerator,
+  roleCustomerSupportAgent,
 };
 
-const superAdminRoles = <String>{'super_admin'};
-const platformAdminRoles = <String>{'super_admin', 'platform_admin'};
+const adminRoles = <String>{
+  roleSuperAdmin,
+  rolePlatformAdmin,
+  roleUniversityAdmin,
+  roleOperationsManager,
+  roleFinanceManager,
+  roleContentModerator,
+  roleCustomerSupportAgent,
+};
+
+const superAdminRoles = <String>{roleSuperAdmin};
+const platformAdminRoles = <String>{roleSuperAdmin, rolePlatformAdmin};
+const contentRoles = <String>{
+  roleSuperAdmin,
+  rolePlatformAdmin,
+  roleUniversityAdmin,
+  roleOperationsManager,
+  roleContentModerator,
+};
+const operationsRoles = <String>{
+  roleSuperAdmin,
+  rolePlatformAdmin,
+  roleUniversityAdmin,
+  roleOperationsManager,
+};
+
 
 class AdminSession {
   final User? user;
@@ -52,33 +90,37 @@ const adminNavigation = <AdminNavItem>[
   AdminNavItem('/overview', Icons.dashboard, 'Overview', adminRoles),
   AdminNavItem('/universities', Icons.school, 'Universities', platformAdminRoles),
   AdminNavItem('/structure', Icons.account_tree, 'Campuses & Faculties', {
-    'super_admin', 'platform_admin', 'university_admin',
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin,
   }),
   AdminNavItem('/users', Icons.people, 'Users', {
-    'super_admin', 'platform_admin', 'university_admin',
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin,
+  }),
+  AdminNavItem('/providers', Icons.badge, 'Providers', {
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin, roleOperationsManager,
   }),
   AdminNavItem('/services', Icons.apps, 'Services', platformAdminRoles),
+  AdminNavItem('/listings', Icons.storefront, 'Listings Review', contentRoles),
+  AdminNavItem('/banners', Icons.view_carousel, 'Banners', contentRoles),
+  AdminNavItem('/announcements', Icons.campaign, 'Announcements', contentRoles),
   AdminNavItem('/food/orders', Icons.receipt_long, 'Food Orders', {
-    'super_admin', 'platform_admin', 'university_admin', 'operations_manager', 'finance_manager',
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin, roleOperationsManager, roleFinanceManager,
   }),
   AdminNavItem('/pricing', Icons.local_offer, 'Pricing & Coupons', {
-    'super_admin', 'platform_admin', 'finance_manager',
+    roleSuperAdmin, rolePlatformAdmin, roleFinanceManager,
   }),
-  AdminNavItem('/moderation', Icons.gavel, 'Moderation', {
-    'super_admin', 'platform_admin', 'university_admin', 'content_moderator',
-  }),
+  AdminNavItem('/moderation', Icons.gavel, 'Moderation', contentRoles),
   AdminNavItem('/notifications', Icons.notifications, 'Notifications', {
-    'super_admin', 'platform_admin', 'university_admin', 'operations_manager', 'customer_support_agent',
+    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin, roleOperationsManager, roleCustomerSupportAgent,
   }),
   AdminNavItem('/uniqsnap', Icons.camera_alt, 'UniqSnap', {
-    'super_admin', 'platform_admin', 'operations_manager',
+    roleSuperAdmin, rolePlatformAdmin, roleOperationsManager, roleContentModerator,
   }),
-  AdminNavItem('/storage', Icons.storage, 'Storage', {
-    'super_admin', 'platform_admin', 'operations_manager',
-  }),
+  AdminNavItem('/storage', Icons.storage, 'Storage', operationsRoles),
   AdminNavItem('/audit', Icons.history, 'Audit Logs', platformAdminRoles),
+  AdminNavItem('/roles', Icons.admin_panel_settings, 'Roles & Permissions', superAdminRoles),
+  AdminNavItem('/settings', Icons.settings, 'Settings', platformAdminRoles),
   AdminNavItem('/analytics', Icons.bar_chart, 'Analytics', {
-    'super_admin', 'platform_admin', 'operations_manager', 'finance_manager',
+    roleSuperAdmin, rolePlatformAdmin, roleOperationsManager, roleFinanceManager,
   }),
 ];
 
@@ -87,9 +129,26 @@ List<AdminNavItem> navigationFor(String? role) =>
 
 bool canAccessRoute(String? role, String location) {
   if (role == null || !adminRoles.contains(role)) return false;
-  if (location == '/unauthorized' || location == '/checking') return true;
-  return adminNavigation.any((n) => n.path == location && n.roles.contains(role));
+  if (location == '/unauthorized' || location == '/checking' || location == '/login') return true;
+  final path = location.split('?').first;
+  for (final item in adminNavigation) {
+    if (path == item.path || path.startsWith('${item.path}/')) {
+      return item.roles.contains(role);
+    }
+  }
+  return false;
 }
+
+/// Privileged roles may only be assigned by a super admin. The backend repeats
+/// this check; the UI hides the control to avoid confusing rejected requests.
+bool canAssignRole(String? actorRole, String targetRole) {
+  if (actorRole == null || !adminRoles.contains(actorRole)) return false;
+  if (!adminRoles.contains(targetRole)) return true;
+  return actorRole == roleSuperAdmin;
+}
+
+bool isPrivilegedRole(String role) => adminRoles.contains(role);
+
 
 class AdminAuthGate extends ChangeNotifier {
   AdminSession _session = const AdminSession(resolving: true);

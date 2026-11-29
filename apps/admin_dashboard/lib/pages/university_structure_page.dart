@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uniqalbi_design_system/design_system.dart';
 
 import '../services/admin_api.dart';
+import '../utils/admin_page_logic.dart';
+import '../widgets/university_filter.dart';
 
 class UniversityStructurePage extends StatelessWidget {
   const UniversityStructurePage({super.key});
@@ -74,6 +76,7 @@ class CollectionCrudTab extends ConsumerStatefulWidget {
 class _CollectionCrudTabState extends ConsumerState<CollectionCrudTab> {
   final _search = TextEditingController();
   String _query = '';
+  String? _universityId;
   String? _deletingId;
 
   @override
@@ -236,28 +239,41 @@ class _CollectionCrudTabState extends ConsumerState<CollectionCrudTab> {
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _search,
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
-                  enabled: _deletingId == null,
-                  decoration: const InputDecoration(
-                    hintText: 'Search',
-                    prefixIcon: Icon(Icons.search),
-                    border: OutlineInputBorder(),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: constraints.maxWidth < 720 ? double.maxFinite : 260,
+                  child: TextField(
+                    controller: _search,
+                    onChanged: (value) =>
+                        setState(() => _query = value.trim().toLowerCase()),
+                    enabled: _deletingId == null,
+                    decoration: const InputDecoration(
+                      hintText: 'Search',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                onPressed: _deletingId == null ? () => _showEditor(null) : null,
-                icon: const Icon(Icons.add),
-                label: Text('Add ${widget.label}'),
-              ),
-            ],
+                SizedBox(
+                  width: constraints.maxWidth < 720 ? double.maxFinite : 220,
+                  child: UniversityFilter(
+                    value: _universityId,
+                    enabled: _deletingId == null,
+                    onChanged: (value) => setState(() => _universityId = value),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _deletingId == null ? () => _showEditor(null) : null,
+                  icon: const Icon(Icons.add),
+                  label: Text('Add ${widget.label}'),
+                ),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -276,8 +292,9 @@ class _CollectionCrudTabState extends ConsumerState<CollectionCrudTab> {
               }
               final docs = snap.data?.docs ?? [];
               final visible = docs.where((d) {
-                if (_query.isEmpty) return true;
                 final data = d.data() as Map<String, dynamic>;
+                if (!documentTargetsUniversity(data, _universityId)) return false;
+                if (_query.isEmpty) return true;
                 return '${data['name'] ?? ''} ${data['code'] ?? ''} ${data['universityId'] ?? ''} '
                         '${data['facultyId'] ?? ''} ${data['status'] ?? ''}'
                     .toLowerCase()
@@ -292,9 +309,10 @@ class _CollectionCrudTabState extends ConsumerState<CollectionCrudTab> {
                 });
               if (visible.isEmpty) {
                 return EmptyState(
-                  title: _query.isEmpty
+                  title: _query.isEmpty && _universityId == null
                       ? 'No ${widget.collection}'
-                      : 'No matches for "$_query"',
+                      : 'No matches for the current filters',
+                  subtitle: 'Try a different university or search term.',
                   icon: Icons.domain_outlined,
                 );
               }

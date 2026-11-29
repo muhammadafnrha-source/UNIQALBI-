@@ -7,15 +7,26 @@ final accommodationServiceProvider = Provider<AccommodationService>((ref) {
   return AccommodationService(ref.watch(offlineCacheProvider));
 });
 
+final accommodationListingsProvider = FutureProvider.family<List<Map<String, dynamic>>,
+    ({String universityId, String? type, int? maxPrice})>((ref, query) {
+  return ref.watch(accommodationServiceProvider).getListings(
+        universityId: query.universityId.isEmpty ? null : query.universityId,
+        type: query.type,
+        maxPrice: query.maxPrice,
+      );
+});
+
 class AccommodationService {
   final OfflineCache _cache;
   AccommodationService(this._cache);
 
-  Future<List<Map<String, dynamic>>> getListings({String? universityId, String? type}) => _cache.readList(
+  Future<List<Map<String, dynamic>>> getListings({String? universityId, String? type, int? maxPrice}) =>
+      _cache.readList(
         '/api/accommodation/listings',
         query: {
           if (universityId != null) 'universityId': universityId,
           if (type != null) 'type': type,
+          if (maxPrice != null) 'maxPrice': '$maxPrice',
         },
       );
 

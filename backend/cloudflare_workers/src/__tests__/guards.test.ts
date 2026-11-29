@@ -1,0 +1,112 @@
+import { describe, expect, it, vi } from "vitest";
+
+const getDocumentMock = vi.hoisted(() => vi.fn());
+vi.mock("../services/firestoreDocs", () => ({ getDocument: getDocumentMock }));
+import type { Env, AuthedUser, Variables } from "../types";
+import {
+  ADMIN_ROLES,
+  assertProviderCategory,
+  assertUniversityScope,
+  requireActiveProvider,
+  requireAdminRoles,
+  requirePermission,
+  requireRole,
+  requireSuperAdmin,
+} from "../middleware/auth";
+import { isAllowedOrigin, resolveCorsOrigin } from "../security/cors";
+
+const env = {
+  ENVIRONMENT: "test",
+  FIREBASE_PROJECT_ID: "uniqalbi-dev",
+  ALLOWED_ORIGINS: "https://admin.example.com",
+} as Env;
+
+function user(role: string, universityId: string | null = "uni-a", permissions: string[] = []): AuthedUser {
+  return { uid: "u1", email: "u@example.com", role, universityId, permissions, rawToken: "jwt" };
+}
+
+function context(value: AuthedUser) {
+  const store: Partial<Variables> = { user: value };
+  return {
+    env,
+    get: (k: keyof Variables) => store[k],
+    set: (k: keyof Variables, v: unknown) => { (store as any)[k] = v; },
+  } as any;
+}
+
+describe("role and scope guards", () => {
+  it("allows only listed roles", async () => {
+    const c = context(user("student"));
+    let called = false;
+    await expect(requireRole("super_admin", "platform_admin")(c, async () => { called = true; }))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(called).toBe(false);
+    const admin = context(user("platform_admin"));
+    await expect(requireAdminRoles("super_admin", "platform_admin")(admin, async () => {})).resolves.toBeUndefined();
+    await expect(requireSuperAdmin()(admin, async () => {})).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("honours permissions with a super-admin override", async () => {
+    await expect(
+      requirePermission("users.write")(context(user("content_moderator")), async () => {}),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      requirePermission("users.write")(context(user("content_moderator", "uni-a", ["users.write"])), async () => {}),
+    ).resolves.toBeUndefined();
+    await expect(
+      requirePermission("users.write")(context(user("super_admin")), async () => {}),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rejects cross-university access for scoped roles", () => {
+    expect(() => assertUniversityScope(user("university_admin"), "uni-a")).not.toThrow();
+    expect(() => assertUniversityScope(user("university_admin"), "uni-b")).toThrow(/Cross-university/);
+    expect(() => assertUniversityScope(user("student", null), null)).toThrow(/No university/);
+    expect(() => assertUniversityScope(user("platform_admin"), "uni-b")).not.toThrow();
+  });
+
+  it("validates provider category assignment", () => {
+    const profile = {
+      uid: "u1", email: null, displayName: "", universityId: "uni-a",
+      serviceCategoryKeys: ["food"], serviceCategoryIds: [], status: "active", approved: true,
+    };
+    expect(() => assertProviderCategory(profile, "food")).not.toThrow();
+    expect(() => assertProviderCategory(profile, "transport")).toThrow(/not assigned/);
+  });
+
+  it("requires an active and approved provider profile", async () => {
+    const active = {
+      uid: "u1", email: "u@example.com", displayName: "Provider", universityId: "uni-a",
+      serviceCategoryKeys: ["food"], serviceCategoryIds: [], status: "active", approved: true,
+    };
+    getDocumentMock.mockResolvedValueOnce(null);
+    await expect(requireActiveProvider(context(user("provider")), async () => {}))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    getDocumentMock.mockResolvedValueOnce({ ...active, approved: false });
+    await expect(requireActiveProvider(context(user("provider")), async () => {}))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    getDocumentMock.mockResolvedValueOnce(active);
+    const c = context(user("provider"));
+    await expect(requireActiveProvider(c, async () => {})).resolves.toBeUndefined();
+    expect((c.get("providerProfile") as any).uid).toBe("u1");
+  });
+
+  it("lists all contract admin roles", () => {
+    expect([...ADMIN_ROLES]).toEqual([
+      "super_admin", "platform_admin", "university_admin", "operations_manager",
+      "finance_manager", "content_moderator", "customer_support_agent",
+    ]);
+  });
+});
+
+describe("CORS allowlist", () => {
+  it("permits hosting, localhost and configured origins only", () => {
+    expect(isAllowedOrigin("https://uniqalbi-dev.web.app", env)).toBe(true);
+    expect(isAllowedOrigin("https://uniqalbi-dev.firebaseapp.com", env)).toBe(true);
+    expect(isAllowedOrigin("http://localhost:5173", env)).toBe(true);
+    expect(isAllowedOrigin("https://admin.example.com", env)).toBe(true);
+    expect(isAllowedOrigin("https://evil.example.com", env)).toBe(false);
+    expect(isAllowedOrigin(undefined, env)).toBe(false);
+    expect(resolveCorsOrigin("https://evil.example.com", env)).toBeNull();
+  });
+});

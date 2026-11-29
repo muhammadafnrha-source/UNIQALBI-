@@ -26,3 +26,4 @@ firestore-debug.log
 
 # Generated Firebase Hosting deploy copies
 firebase/hosting/
+.firebase/

@@ -46,6 +46,32 @@ async function run() {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().doc("deletion_jobs/job-1").set({ status: "pending" });
     await ctx.firestore().doc("audit_logs/log-1").set({ action: "seed" });
+    await ctx.firestore().doc("service_categories/food").set({ key: "food", status: "active" });
+    await ctx.firestore().doc("food_categories/breakfast").set({ key: "breakfast", status: "active" });
+    await ctx.firestore().doc("banners/banner-active").set({ status: "active" });
+    await ctx.firestore().doc("banners/banner-inactive").set({ status: "inactive" });
+    await ctx.firestore().doc("announcements/ann-published").set({ status: "published" });
+    await ctx.firestore().doc("announcements/ann-draft").set({ status: "draft" });
+    await ctx.firestore().doc("service_listings/listing-approved").set({
+      approvalStatus: "approved", available: true, universityId: "uni-a", providerId: "provider-a",
+    });
+    await ctx.firestore().doc("service_listings/listing-pending").set({
+      approvalStatus: "pending", available: true, universityId: "uni-a", providerId: "provider-a",
+    });
+    await ctx.firestore().doc("provider_profiles/student-a").set({ uid: "student-a", status: "active", approved: true, universityId: "uni-a" });
+    await ctx.firestore().doc("notifications/n1").set({ userId: "student-a", title: "Hi", read: false, createdAt: new Date() });
+    await ctx.firestore().doc("notifications/n2").set({ userId: "student-b", title: "Other", read: false, createdAt: new Date() });
+    await ctx.firestore().doc("notifications/broadcast-legacy").set({ type: "broadcast", title: "Legacy broadcast", read: false, createdAt: new Date() });
+    await ctx.firestore().doc("notification_preferences/student-a").set({ messages: true, orders: true, community: true, system: true });
+    await ctx.firestore().doc("community_posts/post-a").set({
+      authorId: "student-a", universityId: "uni-a", scope: "university", status: "published",
+    });
+    await ctx.firestore().doc("community_posts/post-b").set({
+      authorId: "student-b", universityId: "uni-b", scope: "university", status: "published",
+    });
+    await ctx.firestore().doc("community_comments/c1").set({
+      postId: "post-a", authorId: "student-a", universityId: "uni-a", status: "published",
+    });
   });
 
   const student = testEnv.authenticatedContext("student-a").firestore();
@@ -125,7 +151,38 @@ async function run() {
     superAdmin.collection("audit_logs").doc("log-1").set({ action: "forged" }),
   );
 
-  console.log("Firestore rules tests: 23 checks passed");
+  // --- Public catalogue/content and v2 listing reads ---
+  await assertSucceeds(guest.doc("service_categories/food").get());
+  await assertSucceeds(guest.doc("food_categories/breakfast").get());
+  await assertSucceeds(guest.doc("banners/banner-active").get());
+  await assertFails(student.doc("banners/banner-inactive").get());
+  await assertSucceeds(guest.doc("announcements/ann-published").get());
+  await assertFails(guest.doc("announcements/ann-draft").get());
+  await assertSucceeds(guest.doc("service_listings/listing-approved").get());
+  await assertFails(guest.doc("service_listings/listing-pending").get());
+
+  // --- Worker-only writes ---
+  await assertFails(student.doc("service_listings/listing-approved").update({ approvalStatus: "approved" }));
+  await assertFails(student.doc("banners/banner-active").update({ status: "inactive" }));
+  await assertFails(platformAdmin.doc("announcements/ann-published").update({ status: "draft" }));
+  await assertFails(student.doc("provider_profiles/student-a").update({ approved: true }));
+  await assertFails(student.doc("roles/new-role").set({ permissions: ["*"] }));
+
+  // --- Tenant-scoped community and owner-only inboxes ---
+  await assertSucceeds(student.doc("community_posts/post-a").get());
+  await assertFails(student.doc("community_posts/post-b").get());
+  await assertSucceeds(student.doc("community_comments/c1").get());
+  await assertSucceeds(student.doc("notifications/n1").get());
+  await assertFails(student.doc("notifications/n2").get());
+  await assertFails(student.doc("notifications/n1").update({ title: "forged" }));
+  await assertSucceeds(student.doc("community_reactions/r1").set({ userId: "student-a", postId: "post-a" }));
+  await assertFails(student.doc("community_reactions/r2").set({ userId: "student-b", postId: "post-a" }));
+  await assertSucceeds(student.doc("notification_preferences/student-a").get());
+  await assertFails(student.doc("notification_preferences/student-b").get());
+  await assertFails(student.doc("notification_preferences/student-a").update({ messages: false }));
+  await assertFails(student.doc("notifications/broadcast-legacy").get());
+
+  console.log("Firestore rules tests: 45 checks passed");
 }
 
 try {

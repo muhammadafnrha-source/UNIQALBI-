@@ -1,11 +1,17 @@
-// UniqSnap capture → compress → upload → one-time view client.
+// UniqSnap capture → compress → Worker upload. The camera has a responsive
+// layout and always offers a gallery fallback when permission/hardware is
+// unavailable. Inbox and viewing live in uniqsnap_inbox_screen.dart.
 import 'dart:async';
 import 'dart:typed_data';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uniqalbi_design_system/design_system.dart';
+
+import '../../services/realtime_providers.dart';
 import '../../services/uniqsnap_service.dart';
 import '../../utils/media_compressor.dart';
 
@@ -19,12 +25,16 @@ class UniqSnapCameraScreen extends ConsumerStatefulWidget {
 class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
   CameraController? _controller;
   List<CameraDescription> _cameras = [];
+  int _cameraIndex = 0;
   bool _initialized = false;
   bool _capturing = false;
   bool _sending = false;
+  String? _cameraError;
   Uint8List? _imageBytes;
   int _originalBytes = 0;
   String? _recipientId;
+  String _recipientLabel = '';
+
   final _searchCtrl = TextEditingController();
   List<UniqSnapUser> _searchResults = [];
   List<UniqSnapUser> _recent = [];
@@ -40,13 +50,35 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
   Future<void> _initCamera() async {
     try {
       _cameras = await availableCameras();
-      if (_cameras.isEmpty) return;
-      _controller = CameraController(_cameras.first, ResolutionPreset.medium, enableAudio: false);
-      await _controller!.initialize();
-      if (mounted) setState(() => _initialized = true);
+      if (_cameras.isEmpty) {
+        if (mounted) setState(() => _cameraError = 'No camera found on this device.');
+        return;
+      }
+      _cameraIndex = _cameraIndex.clamp(0, _cameras.length - 1);
+      final controller = CameraController(_cameras[_cameraIndex], ResolutionPreset.medium, enableAudio: false);
+      await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _controller?.dispose();
+        _controller = controller;
+        _initialized = true;
+        _cameraError = null;
+      });
     } catch (e) {
-      debugPrint('Camera unavailable: $e');
+      // Permission denial, web restrictions and missing hardware all share the
+      // same graceful fallback: the gallery picker below.
+      if (mounted) setState(() => _cameraError = 'Camera unavailable: $e');
     }
+  }
+
+  Future<void> _switchCamera() async {
+    if (_cameras.length < 2) return;
+    _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+    setState(() => _initialized = false);
+    await _initCamera();
   }
 
   Future<void> _loadRecents() async {
@@ -54,7 +86,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
       final users = await ref.read(uniqsnapServiceProvider).recentRecipients();
       if (mounted) setState(() => _recent = users);
     } catch (_) {
-      // Recents are optional; manual entry still works.
+      // Recents are optional; search and manual entry still work.
     }
   }
 
@@ -71,7 +103,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         });
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Capture failed: $e')));
+      if (mounted) _show('Capture failed: $e');
     } finally {
       if (mounted) setState(() => _capturing = false);
     }
@@ -89,13 +121,17 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         });
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not pick image: $e')));
+      if (mounted) _show('Could not pick image: $e');
     }
   }
 
   void _onSearchChanged(String value) {
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
+    if (value.trim().length < 2) {
+      setState(() => _searchResults = []);
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () async {
       try {
         final results = await ref.read(uniqsnapServiceProvider).searchUsers(value);
         if (mounted) setState(() => _searchResults = results);
@@ -109,7 +145,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
     final bytes = _imageBytes;
     final recipient = _recipientId;
     if (bytes == null || recipient == null || recipient.isEmpty || _sending) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Choose a recipient first')));
+      _show('Choose a recipient first.');
       return;
     }
     setState(() => _sending = true);
@@ -130,19 +166,19 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         mediaType: 'photo',
         sizeBytes: compressed.length,
       );
+      ref.invalidate(uniqsnapInboxStreamProvider);
       if (mounted) {
         setState(() {
           _imageBytes = null;
           _recipientId = null;
+          _recipientLabel = '';
           _searchCtrl.clear();
           _searchResults = [];
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Snap sent (${(compressed.length / 1024).toStringAsFixed(0)} KB)')),
-        );
+        _show('Snap sent (${(compressed.length / 1024).toStringAsFixed(0)} KB).');
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Send failed: $e')));
+      if (mounted) _show('Send failed: $e');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -158,6 +194,7 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final unread = ref.watch(uniqsnapInboxStreamProvider).value?.length ?? 0;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -165,347 +202,248 @@ class _UniqSnapCameraScreenState extends ConsumerState<UniqSnapCameraScreen> {
         elevation: 0,
         title: const Text('UniqSnap', style: TextStyle(color: Colors.white)),
         actions: [
-          IconButton(
-            tooltip: 'Inbox',
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UniqSnapInboxScreen())),
-            icon: const Icon(Icons.inbox, color: Colors.white),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Inbox',
+                onPressed: () => context.go('/uniqsnap/inbox'),
+                icon: const Icon(Icons.inbox, color: Colors.white),
+              ),
+              if (unread > 0)
+                Positioned(
+                  right: 6,
+                  top: 6,
+                  child: CircleAvatar(
+                    radius: 8,
+                    backgroundColor: AppColors.primaryOrange,
+                    child: Text('$unread', style: const TextStyle(color: Colors.white, fontSize: 9)),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
-      body: _imageBytes != null
-          ? _buildPreview()
-          : _initialized && _controller != null
-              ? Stack(children: [
-                  CameraPreview(_controller!),
-                  Positioned(
-                    bottom: 40,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: GestureDetector(
-                        onTap: _capture,
-                        child: Container(
-                          width: 72,
-                          height: 72,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 4),
-                            color: _capturing ? Colors.white54 : Colors.transparent,
-                          ),
-                        ),
-                      ),
+      body: _imageBytes != null ? _buildPreview(context) : _buildCamera(context),
+    );
+  }
+
+  Widget _buildCamera(BuildContext context) {
+    if (_initialized && _controller != null) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final previewWidth = constraints.maxWidth >= 900 ? 560.0 : constraints.maxWidth;
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.max,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: SizedBox(
+                    width: previewWidth,
+                    child: AspectRatio(
+                      aspectRatio: _controller!.value.aspectRatio,
+                      child: CameraPreview(_controller!),
                     ),
                   ),
-                  Positioned(
-                    bottom: 16,
-                    right: 16,
-                    child: IconButton(
+                ),
+                const SizedBox(height: 28),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
                       tooltip: 'Pick from gallery',
                       onPressed: _pickFromGallery,
                       icon: const Icon(Icons.photo_library, color: Colors.white),
                     ),
-                  ),
-                ])
-              : Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('Camera not available on this device', style: TextStyle(color: Colors.white)),
-                      const SizedBox(height: 16),
-                      ElevatedButton.icon(
-                        onPressed: _pickFromGallery,
-                        icon: const Icon(Icons.photo_library),
-                        label: const Text('Pick from gallery'),
-                      ),
-                    ],
-                  ),
-                ),
-    );
-  }
-
-  Widget _buildPreview() {
-    return SafeArea(
-      child: Column(
-        children: [
-          Expanded(child: Image.memory(_imageBytes!, fit: BoxFit.contain)),
-          Container(
-            padding: const EdgeInsets.all(16),
-            color: const Color(0xFF1C1C1E),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Original ${(_originalBytes / 1024).toStringAsFixed(0)} KB — compressed before upload',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _searchCtrl,
-                  style: const TextStyle(color: Colors.white),
-                  onChanged: _onSearchChanged,
-                  decoration: const InputDecoration(
-                    labelText: 'Search recipient by name',
-                    labelStyle: TextStyle(color: Colors.grey),
-                    prefixIcon: Icon(Icons.search, color: Colors.grey),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                if (_searchResults.isNotEmpty)
-                  SizedBox(
-                    height: 90,
-                    child: ListView.builder(
-                      itemCount: _searchResults.length,
-                      itemBuilder: (_, i) {
-                        final u = _searchResults[i];
-                        return ListTile(
-                          dense: true,
-                          title: Text(u.displayName, style: const TextStyle(color: Colors.white)),
-                          subtitle: Text(u.email, style: const TextStyle(color: Colors.grey, fontSize: 11)),
-                          selected: _recipientId == u.id,
-                          onTap: () => setState(() {
-                            _recipientId = u.id;
-                            _searchCtrl.text = u.displayName;
-                            _searchResults = [];
-                          }),
-                        );
-                      },
-                    ),
-                  ),
-                if (_recent.isNotEmpty)
-                  SizedBox(
-                    height: 44,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _recent.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) {
-                        final u = _recent[i];
-                        return ActionChip(
-                          label: Text(u.displayName),
-                          onPressed: () => setState(() {
-                            _recipientId = u.id;
-                            _searchCtrl.text = u.displayName;
-                          }),
-                        );
-                      },
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                if (_recipientId != null)
-                  Text('Recipient: $_recipientId', style: const TextStyle(color: Color(0xFFFF6B00), fontSize: 12)),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _sending ? null : () => setState(() => _imageBytes = null),
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Retake'),
+                    const SizedBox(width: 24),
+                    GestureDetector(
+                      onTap: _capture,
+                      child: Container(
+                        width: 72,
+                        height: 72,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 4),
+                          color: _capturing ? Colors.white54 : Colors.transparent,
+                        ),
+                        child: const Icon(Icons.camera_alt, color: Colors.white),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: _sending ? null : _send,
-                        icon: _sending
-                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.send),
-                        label: const Text('Send snap'),
-                      ),
+                    const SizedBox(width: 24),
+                    IconButton(
+                      tooltip: 'Switch camera',
+                      onPressed: _cameras.length > 1 ? _switchCamera : null,
+                      icon: Icon(Icons.switch_camera, color: _cameras.length > 1 ? Colors.white : Colors.white38),
                     ),
                   ],
                 ),
+                if (_cameraError != null)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(_cameraError!, style: const TextStyle(color: Colors.orange, fontSize: 11)),
+                  ),
               ],
             ),
-          ),
-        ],
+          );
+        },
+      );
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.no_photography, color: Colors.white70, size: 56),
+            const SizedBox(height: 16),
+            Text(
+              _cameraError ?? 'Initialising camera…',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed: _pickFromGallery,
+              icon: const Icon(Icons.photo_library),
+              label: const Text('Pick from gallery'),
+            ),
+            TextButton(onPressed: _initCamera, child: const Text('Try camera again')),
+          ],
+        ),
       ),
     );
   }
-}
 
-class UniqSnapInboxScreen extends ConsumerStatefulWidget {
-  const UniqSnapInboxScreen({super.key});
-
-  @override
-  ConsumerState<UniqSnapInboxScreen> createState() => _UniqSnapInboxScreenState();
-}
-
-class _UniqSnapInboxScreenState extends ConsumerState<UniqSnapInboxScreen> {
-  final bool _refreshing = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final svc = ref.watch(uniqsnapServiceProvider);
-    return Scaffold(
-      appBar: GlassAppBar(
-        title: 'UniqSnap Inbox',
-        actions: [
-          IconButton(
-            onPressed: () => setState(() {}),
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UniqSnapCameraScreen())),
-        child: const Icon(Icons.camera_alt),
-      ),
-      body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: svc.getInbox(),
-        builder: (ctx, snap) {
-          if (snap.connectionState == ConnectionState.waiting && !_refreshing) return const LoadingState();
-          if (snap.hasError) return ErrorState(message: '${snap.error}');
-          final items = snap.data ?? [];
-          if (items.isEmpty) {
-            return const EmptyState(
-              title: 'No snaps yet',
-              subtitle: 'Snaps sent to you will appear here and disappear after viewing',
-              icon: Icons.photo_camera_back_outlined,
+  Widget _buildPreview(BuildContext context) {
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final composer = SingleChildScrollView(child: _composer());
+          if (constraints.maxWidth >= 900) {
+            return Row(
+              children: [
+                Expanded(child: Image.memory(_imageBytes!, fit: BoxFit.contain)),
+                Container(
+                  width: 380,
+                  color: const Color(0xFF1C1C1E),
+                  child: composer,
+                ),
+              ],
             );
           }
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: items.length,
-            itemBuilder: (_, i) {
-              final s = items[i];
-              final sender = '${s['senderId'] ?? ''}';
-              return GlassCard(
-                child: ListTile(
-                  leading: const Icon(Icons.photo, color: Color(0xFFFF6B00)),
-                  title: Text('${s['mediaType'] ?? 'photo'} from ${sender.length > 8 ? sender.substring(0, 8) : sender}'),
-                  subtitle: Text('Status: ${s['status'] ?? ''}'),
-                  trailing: ElevatedButton(
-                    onPressed: () => _openSnap(context, svc, '${s['id'] ?? ''}'),
-                    child: const Text('View once'),
-                  ),
-                ),
-              );
-            },
+          return Column(
+            children: [
+              Expanded(child: Image.memory(_imageBytes!, fit: BoxFit.contain)),
+              Container(
+                constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.48),
+                color: const Color(0xFF1C1C1E),
+                child: composer,
+              ),
+            ],
           );
         },
       ),
     );
   }
 
-  Future<void> _openSnap(BuildContext context, UniqSnapService svc, String id) async {
-    if (id.isEmpty) return;
-    try {
-      final session = await svc.openSnap(id);
-      final viewUrl = session['viewUrl'] as String?;
-      final sessionId = session['sessionId'] as String?;
-      final duration = (session['viewingDurationSec'] as num?)?.toInt() ?? 10;
-      if (viewUrl == null || !context.mounted) return;
-      await showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => _SnapViewerDialog(
-          viewUrl: viewUrl,
-          duration: duration,
-          onEnd: () async {
-            if (sessionId != null) await svc.viewEnd(id, sessionId);
-          },
-          onReport: (reason) => svc.reportSnap(id, reason),
-        ),
-      );
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not open snap: $e')));
-    }
-  }
-}
-
-class _SnapViewerDialog extends StatefulWidget {
-  final String viewUrl;
-  final int duration;
-  final Future<void> Function() onEnd;
-  final Future<void> Function(String reason) onReport;
-  const _SnapViewerDialog({
-    required this.viewUrl,
-    required this.duration,
-    required this.onEnd,
-    required this.onReport,
-  });
-
-  @override
-  State<_SnapViewerDialog> createState() => _SnapViewerDialogState();
-}
-
-class _SnapViewerDialogState extends State<_SnapViewerDialog> {
-  late int _remaining;
-  Timer? _timer;
-  bool _ended = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _remaining = widget.duration;
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      setState(() => _remaining--);
-      if (_remaining <= 0) _finish();
-    });
-  }
-
-  Future<void> _finish() async {
-    if (_ended) return;
-    _ended = true;
-    _timer?.cancel();
-    await widget.onEnd();
-    if (mounted) Navigator.of(context).pop();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.black,
+  Widget _composer() {
+    return Padding(
+      padding: const EdgeInsets.all(16),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Image.network(widget.viewUrl, fit: BoxFit.contain, gaplessPlayback: true),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Text('Disappears in ${_remaining > 0 ? _remaining : 0}s', style: const TextStyle(color: Colors.grey)),
-                const Spacer(),
-                TextButton(
-                  onPressed: () async {
-                    await _finish();
-                    if (mounted && context.mounted) {
-                      showDialog(
-                        context: context,
-                        builder: (_) => AlertDialog(
-                          title: const Text('Report snap'),
-                          content: const Text('Why are you reporting this snap?'),
-                          actions: [
-                            for (final reason in ['inappropriate', 'harassment', 'spam'])
-                              TextButton(
-                                onPressed: () async {
-                                  await widget.onReport(reason);
-                                  if (context.mounted) Navigator.of(context).pop();
-                                },
-                                child: Text(reason),
-                              ),
-                          ],
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Report', style: TextStyle(color: Colors.redAccent)),
-                ),
-              ],
+          Text(
+            'Original ${(_originalBytes / 1024).toStringAsFixed(0)} KB — compressed before upload',
+            style: const TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _searchCtrl,
+            style: const TextStyle(color: Colors.white),
+            onChanged: _onSearchChanged,
+            decoration: const InputDecoration(
+              labelText: 'Search recipient by name',
+              labelStyle: TextStyle(color: Colors.grey),
+              prefixIcon: Icon(Icons.search, color: Colors.grey),
+              border: OutlineInputBorder(),
             ),
+          ),
+          if (_searchResults.isNotEmpty)
+            SizedBox(
+              height: 120,
+              child: ListView.builder(
+                itemCount: _searchResults.length,
+                itemBuilder: (_, i) {
+                  final user = _searchResults[i];
+                  return ListTile(
+                    dense: true,
+                    title: Text(user.displayName, style: const TextStyle(color: Colors.white)),
+                    subtitle: Text(user.email, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                    selected: _recipientId == user.id,
+                    onTap: () => _selectRecipient(user.id, user.displayName),
+                  );
+                },
+              ),
+            ),
+          if (_recent.isNotEmpty)
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _recent.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  final user = _recent[i];
+                  return ActionChip(
+                    label: Text(user.displayName),
+                    onPressed: () => _selectRecipient(user.id, user.displayName),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 8),
+          if (_recipientId != null)
+            Text('To: $_recipientLabel', style: const TextStyle(color: Color(0xFFFF6B00), fontSize: 12)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _sending ? null : () => setState(() => _imageBytes = null),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retake'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _sending ? null : _send,
+                  icon: _sending
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.send),
+                  label: const Text('Send snap'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
+  }
+
+  void _selectRecipient(String id, String label) {
+    setState(() {
+      _recipientId = id;
+      _recipientLabel = label;
+      _searchCtrl.text = label;
+      _searchResults = [];
+    });
+  }
+
+  void _show(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 }

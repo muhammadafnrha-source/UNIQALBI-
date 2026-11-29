@@ -1,40 +1,109 @@
 // src/middleware/auth.ts
+// Token verification plus server-side role/permission/university enforcement.
+// Custom claims are authoritative; a privileged Firestore users/{uid} read is
+// the fallback for accounts whose claims have not been provisioned yet.
 import type { Context, Next } from "hono";
-import type { Env, Variables, AuthedUser } from "../types";
+import type { Env, Variables, AuthedUser, ProviderProfile } from "../types";
 import { Errors } from "../types";
 import { verifyFirebaseIdToken } from "../security/firebaseAuth";
+import { getDocument } from "../services/firestoreDocs";
 
-// Loads user profile + role from Firestore via REST? We'll use a minimal Firestore
-// REST client helper. For simplicity, store role/university on a Firestore doc
-// `users/{uid}` and read via fetch with service account? Workers can't easily
-// use firebase-admin without node compat. We'll use Firestore REST API with
-// an ID token? Actually server-side needs service account. Alternative: store
-// role claims in Firebase custom claims (set via admin SDK elsewhere) and read
-// from the decoded token. For MVP, read role/university from token custom claims
-// (set by an admin function). Fall back to Firestore REST using an API key for
-// public reads? Firestore rules allow authenticated user to read own doc, but
-// Workers has no user session beyond token. 
+export const ADMIN_ROLES = [
+  "super_admin",
+  "platform_admin",
+  "university_admin",
+  "operations_manager",
+  "finance_manager",
+  "content_moderator",
+  "customer_support_agent",
+] as const;
+export const PLATFORM_ROLES = ["super_admin", "platform_admin"] as const;
+export const SUPER_ROLES = ["super_admin"] as const;
+export const PRIVILEGED_ROLES = ["super_admin", "platform_admin", "university_admin"] as const;
+export const ALL_ROLES = [...ADMIN_ROLES, "student", "provider"] as const;
 
-// Pragmatic approach: decode token, then fetch user doc via Firestore REST using
-// the user's own ID token (Firestore rules allow owner read). This works because
-// the token belongs to the user.
-async function fetchUserDoc(projectId: string, uid: string, idToken: string) {
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${uid}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${idToken}` } });
-  if (!res.ok) return null;
-  const data = (await res.json()) as { fields?: Record<string, { stringValue?: string; arrayValue?: { values?: { stringValue?: string }[] } }> };
-  const f = data.fields ?? {};
+type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
+interface Profile {
+  role: string;
+  universityId: string | null;
+  permissions: string[];
+  status?: string | null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === "string" && Boolean(v))
+    : [];
+}
+
+function profileFromClaims(claims: Record<string, unknown>): Profile | null {
+  const role = asString(claims.role);
+  if (!role) return null;
   return {
-    role: f.role?.stringValue ?? "student",
-    universityId: f.universityId?.stringValue ?? null,
-    permissions: (f.permissions?.arrayValue?.values ?? []).map((v) => v.stringValue ?? "").filter(Boolean),
+    role,
+    universityId: asString(claims.universityId),
+    permissions: asStringArray(claims.permissions),
+    status: asString(claims.status),
   };
 }
 
-export async function authMiddleware(c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) {
+function profileFromDoc(doc: Record<string, any> | null): Profile | null {
+  if (!doc) return null;
+  return {
+    role: asString(doc.role) ?? "student",
+    universityId: asString(doc.universityId),
+    permissions: asStringArray(doc.permissions),
+    status: asString(doc.status),
+  };
+}
+
+/** Firestore fallback read using the caller's own token (rules permit owner read). */
+async function fetchUserDocWithToken(projectId: string, uid: string, idToken: string) {
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${idToken}` } });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { fields?: Record<string, any> };
+  const f = data.fields ?? {};
+  return {
+    role: asString(f.role?.stringValue) ?? "student",
+    universityId: asString(f.universityId?.stringValue),
+    permissions: asStringArray(f.permissions?.arrayValue?.values?.map((v: any) => v?.stringValue)),
+    status: asString(f.status?.stringValue),
+  } satisfies Profile;
+}
+
+export async function getUserDoc(env: Env, uid: string): Promise<Record<string, any> | null> {
+  return getDocument(env, `users/${encodeURIComponent(uid)}`);
+}
+
+export async function getProviderProfile(
+  env: Env,
+  uid: string,
+): Promise<ProviderProfile | null> {
+  const doc = await getDocument(env, `provider_profiles/${encodeURIComponent(uid)}`);
+  if (!doc || asString(doc.uid) !== uid) return null;
+  return {
+    uid,
+    email: asString(doc.email),
+    displayName: asString(doc.displayName) ?? "",
+    universityId: asString(doc.universityId),
+    serviceCategoryKeys: asStringArray(doc.serviceCategoryKeys),
+    serviceCategoryIds: asStringArray(doc.serviceCategoryIds),
+    status: asString(doc.status) ?? "pending",
+    approved: doc.approved === true,
+  };
+}
+
+export async function authMiddleware(c: AppContext, next: Next) {
   const header = c.req.header("Authorization");
   if (!header?.startsWith("Bearer ")) throw Errors.unauthorized();
   const token = header.slice(7).trim();
+  if (!token) throw Errors.unauthorized();
+
   let decoded;
   try {
     decoded = await verifyFirebaseIdToken(token, c.env.FIREBASE_PROJECT_ID);
@@ -42,19 +111,25 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: Vari
     throw Errors.unauthorized("Invalid or expired token");
   }
 
-  let profile = { role: "student", universityId: null as string | null, permissions: [] as string[] };
-  try {
-    const fetched = await fetchUserDoc(c.env.FIREBASE_PROJECT_ID, decoded.uid, token);
-    if (fetched) profile = fetched;
-  } catch {
-    // fall back to token claims
-    const claims = decoded as Record<string, unknown>;
-    profile = {
-      role: (claims.role as string) ?? "student",
-      universityId: (claims.universityId as string) ?? null,
-      permissions: (claims.permissions as string[]) ?? [],
-    };
+  const claims = decoded as unknown as Record<string, unknown>;
+  let profile = profileFromClaims(claims);
+  if (!profile || !profile.role) {
+    // Claims missing (older accounts): read the authoritative Firestore doc via
+    // the service account, then fall back to an owner-authenticated read.
+    try {
+      profile = profileFromDoc(await getUserDoc(c.env, decoded.uid));
+    } catch {
+      profile = null;
+    }
+    if (!profile) {
+      try {
+        profile = await fetchUserDocWithToken(c.env.FIREBASE_PROJECT_ID, decoded.uid, token);
+      } catch {
+        profile = null;
+      }
+    }
   }
+  profile ??= { role: "student", universityId: null, permissions: [] };
 
   const user: AuthedUser = {
     uid: decoded.uid,
@@ -69,29 +144,73 @@ export async function authMiddleware(c: Context<{ Bindings: Env; Variables: Vari
 }
 
 export function requireRole(...roles: string[]) {
-  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+  return async (c: AppContext, next: Next) => {
     const user = c.get("user");
     if (!user || !roles.includes(user.role)) throw Errors.forbidden();
     await next();
   };
 }
 
+export function requireAdminRoles(...roles: string[]) {
+  const allowed = roles.length > 0 ? roles : [...ADMIN_ROLES];
+  return requireRole(...allowed);
+}
+
+export function requireSuperAdmin() {
+  return requireRole(...SUPER_ROLES);
+}
+
 export function requirePermission(...perms: string[]) {
-  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+  return async (c: AppContext, next: Next) => {
     const user = c.get("user");
     if (!user) throw Errors.unauthorized();
-    if (user.role === "super_admin") { await next(); return; }
-    const has = perms.every((p) => user.permissions.includes(p));
-    if (!has) throw Errors.forbidden();
+    if (user.role === "super_admin") {
+      await next();
+      return;
+    }
+    if (!perms.every((p) => user.permissions.includes(p))) throw Errors.forbidden();
     await next();
   };
 }
 
 export function requireUniversityScope() {
-  return async (c: Context<{ Bindings: Env; Variables: Variables }>, next: Next) => {
+  return async (c: AppContext, next: Next) => {
     const user = c.get("user");
-    if (user.role === "super_admin" || user.role === "platform_admin") { await next(); return; }
-    if (!user.universityId) throw Errors.forbidden("No university scope");
+    assertUniversityScope(user);
     await next();
   };
+}
+
+/** Assert that a non-platform user is scoped to `targetUniversityId`. */
+export function assertUniversityScope(
+  user: AuthedUser,
+  targetUniversityId?: string | null,
+): void {
+  if (user.role === "super_admin" || user.role === "platform_admin") return;
+  if (!user.universityId) throw Errors.forbidden("No university scope");
+  if (targetUniversityId && targetUniversityId !== user.universityId) {
+    throw Errors.forbidden("Cross-university access denied");
+  }
+}
+
+/** Provider mutations additionally require an active, approved provider profile. */
+export async function requireActiveProvider(c: AppContext, next: Next) {
+  const user = c.get("user");
+  if (!user || user.role !== "provider") throw Errors.forbidden("Provider role required");
+  const profile = await getProviderProfile(c.env, user.uid);
+  if (!profile || profile.status !== "active" || profile.approved !== true) {
+    throw Errors.forbidden("Provider account is not active and approved");
+  }
+  if (profile.universityId && user.universityId && profile.universityId !== user.universityId) {
+    throw Errors.forbidden("Provider university mismatch");
+  }
+  c.set("providerProfile", profile);
+  await next();
+}
+
+/** Validate that a provider may act on a listing's service category. */
+export function assertProviderCategory(profile: ProviderProfile, serviceKey: string): void {
+  if (!profile.serviceCategoryKeys.includes(serviceKey)) {
+    throw Errors.forbidden(`Provider is not assigned to ${serviceKey}`);
+  }
 }

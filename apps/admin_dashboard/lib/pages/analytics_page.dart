@@ -212,6 +212,12 @@ class _AnalyticsPageState extends ConsumerState<AnalyticsPage> {
             const LoadingState()
           else if (_error != null)
             ErrorState(message: _error!, onRetry: _load)
+          else if (_counts.values.every((count) => count == 0))
+            const EmptyState(
+              title: 'No analytics data yet',
+              subtitle: 'Records will appear here once the platform has activity.',
+              icon: Icons.bar_chart_outlined,
+            )
           else ...[
             Wrap(
               spacing: 12,

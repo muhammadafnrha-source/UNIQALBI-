@@ -6,6 +6,8 @@ import '../features/auth/login_screen.dart';
 import '../features/auth/register_screen.dart';
 import '../features/university/university_selection_screen.dart';
 import '../features/home/home_screen.dart';
+import '../features/services/services_screen.dart';
+import '../features/notifications/notifications_screen.dart';
 import '../features/food/food_list_screen.dart';
 import '../features/food/food_detail_screen.dart';
 import '../features/food/cart_screen.dart';
@@ -29,6 +31,8 @@ GoRouter buildRouter(Ref ref) {
       GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
       GoRoute(path: '/universities', builder: (_, __) => const UniversitySelectionScreen()),
       GoRoute(path: '/home', builder: (_, __) => const HomeScreen()),
+      GoRoute(path: '/services', builder: (_, __) => const ServicesScreen()),
+      GoRoute(path: '/notifications', builder: (_, __) => const NotificationsScreen()),
       GoRoute(path: '/food', builder: (_, __) => const FoodListScreen()),
       GoRoute(path: '/food/:id', builder: (_, s) => FoodDetailScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/cart', builder: (_, __) => const CartScreen()),

@@ -17,9 +17,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: backend/cloudflare_workers/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test --if-present
+
+  firestore-rules:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firebase
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: firebase/tests/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci --prefix tests
+      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project uniqalbi-dev "npm test --prefix tests"
 
   flutter:
     runs-on: ubuntu-latest
@@ -32,11 +53,15 @@ jobs:
         with:
           flutter-version: '3.24.0'
           channel: stable
-      - uses: dart-lang/setup-dart@v1
+          cache: true
       - name: Install melos
         run: dart pub global activate melos
       - name: Bootstrap
         run: melos bootstrap
+      - name: Analyze shared models
+        run: cd packages/shared_models && flutter analyze
+      - name: Test shared models
+        run: cd packages/shared_models && flutter test
       - name: Analyze
         run: cd apps/${{ matrix.app }} && flutter analyze
       - name: Test
@@ -44,7 +69,7 @@ jobs:
 
   deploy-workers:
     if: github.ref == 'refs/heads/main'
-    needs: [backend, flutter]
+    needs: [backend, firestore-rules, flutter]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -58,22 +83,50 @@ jobs:
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CF_API_TOKEN }}
-          command: deploy --env production
+          accountId: ${{ secrets.CF_ACCOUNT_ID }}
+          command: deploy ${{ vars.WRANGLER_ENV && format('--env {0}', vars.WRANGLER_ENV) || '' }}
           workingDirectory: backend/cloudflare_workers
 
   deploy-web:
     if: github.ref == 'refs/heads/main'
-    needs: [flutter]
+    needs: [backend, firestore-rules, flutter]
     runs-on: ubuntu-latest
+    env:
+      API_BASE_URL: ${{ vars.API_BASE_URL || 'https://uniqalbi-api.uniqalbi.workers.dev' }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'uniqalbi-dev' }}
+      FIREBASE_HOSTING_UPLOAD_CONCURRENCY: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.0'
           channel: stable
-      - run: melos bootstrap
-      - run: cd apps/student_app && flutter build web --release
-      - uses: cloudflare/wrangler-action@v3
+          cache: true
+      - uses: actions/setup-node@v4
         with:
-          apiToken: ${{ secrets.CF_API_TOKEN }}
-          command: pages deploy apps/student_app/build/web --project-name=uniqalbi-student
+          node-version: 20
+      - name: Install melos
+        run: dart pub global activate melos
+      - name: Bootstrap
+        run: melos bootstrap
+      - name: Build apps
+        run: |
+          for app in student_app admin_dashboard provider_dashboard; do
+            (cd apps/$app && flutter build web --release \
+              --dart-define=API_BASE_URL="$API_BASE_URL" \
+              --dart-define=APP_ENV=production)
+          done
+      - name: Copy builds to Firebase Hosting targets
+        run: |
+          rm -rf firebase/hosting/student firebase/hosting/admin firebase/hosting/provider
+          mkdir -p firebase/hosting/student firebase/hosting/admin firebase/hosting/provider
+          cp -R apps/student_app/build/web/. firebase/hosting/student/
+          cp -R apps/admin_dashboard/build/web/. firebase/hosting/admin/
+          cp -R apps/provider_dashboard/build/web/. firebase/hosting/provider/
+      - name: Deploy Firebase Hosting
+        working-directory: firebase
+        run: |
+          npx --yes firebase-tools@13.35.1 deploy --only hosting:student,hosting:admin,hosting:provider \
+            --project "$FIREBASE_PROJECT_ID" --non-interactive --token "$FIREBASE_TOKEN"
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}

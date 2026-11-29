@@ -1,84 +1,348 @@
+// Same-university realtime feed. Reads are Firestore snapshots; every write
+// goes through the Worker so author/university/parent are validated server-side.
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uniqalbi_design_system/design_system.dart';
+
 import '../../services/community_service.dart';
+import '../../services/realtime_providers.dart';
+import '../../utils/app_helpers.dart';
+import '../university/university_providers.dart';
 
 class CommunityFeedScreen extends ConsumerStatefulWidget {
   const CommunityFeedScreen({super.key});
+
   @override
   ConsumerState<CommunityFeedScreen> createState() => _CommunityFeedScreenState();
 }
 
 class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
   final _postCtrl = TextEditingController();
+  final Set<String> _liked = <String>{};
+  final Map<String, String> _reactions = <String, String>{};
   bool _posting = false;
 
   @override
+  void dispose() {
+    _postCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final svc = ref.watch(communityServiceProvider);
+    final universityId = ref.watch(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
+    final posts = ref.watch(communityPostsStreamProvider(universityId));
+
     return Scaffold(
       appBar: const GlassAppBar(title: 'Community'),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(children: [
-              Expanded(child: TextField(controller: _postCtrl, decoration: const InputDecoration(hintText: 'Share something...', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              ElevatedButton(
-                onPressed: _posting ? null : () async {
-                  if (_postCtrl.text.trim().isEmpty) return;
-                  setState(() => _posting = true);
-                  try {
-                    await svc.createPost({'content': _postCtrl.text.trim(), 'scope': 'global'});
-                    _postCtrl.clear();
-                    setState(() {});
-                  } catch (e) {
-                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
-                  } finally {
-                    if (mounted) setState(() => _posting = false);
-                  }
-                },
-                child: _posting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Post'),
-              ),
-            ]),
-          ),
-          Expanded(
-            child: FutureBuilder<List<Map<String, dynamic>>>(
-              future: svc.getFeed(),
-              builder: (ctx, snap) {
-                if (snap.connectionState == ConnectionState.waiting) return const LoadingState();
-                if (snap.hasError) return ErrorState(message: '${snap.error}');
-                final items = snap.data ?? [];
-                if (items.isEmpty) return const EmptyState(title: 'No posts yet', subtitle: 'Be the first to share something', icon: Icons.forum_outlined);
-                return ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: items.length,
-                  itemBuilder: (_, i) {
-                    final p = items[i];
-                    return GlassCard(child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(p['content'] ?? '', style: const TextStyle(fontSize: 15)),
-                        const SizedBox(height: 8),
-                        Row(children: [
-                          IconButton(icon: const Icon(Icons.favorite_border, size: 18), onPressed: () => svc.likePost(p['id'])),
-                          Text('${p['likeCount'] ?? 0}'),
-                          const SizedBox(width: 16),
-                          IconButton(icon: const Icon(Icons.comment_outlined, size: 18), onPressed: () {}),
-                          Text('${p['commentCount'] ?? 0}'),
-                          const Spacer(),
-                          IconButton(icon: const Icon(Icons.flag_outlined, size: 18), onPressed: () => svc.report('post', p['id'], 'inappropriate')),
-                        ]),
-                      ],
-                    ));
-                  },
-                );
-              },
+      body: universityId.isEmpty
+          ? const EmptyState(
+              title: 'Select your university',
+              subtitle: 'The community feed is limited to students at your university.',
+              icon: Icons.school_outlined,
+            )
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(children: [
+                    Expanded(child: TextField(
+                      controller: _postCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(hintText: 'Share something...', border: OutlineInputBorder()),
+                    )),
+                    const SizedBox(width: 8),
+                    _posting
+                        ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                        : ElevatedButton(onPressed: _createPost, child: const Text('Post')),
+                  ]),
+                ),
+                Expanded(
+                  child: posts.when(
+                    loading: () => const LoadingState(),
+                    error: (error, _) => ErrorState(
+                      message: 'Could not load community posts: $error',
+                      onRetry: () => ref.invalidate(communityPostsStreamProvider(universityId)),
+                    ),
+                    data: (items) {
+                      if (items.isEmpty) {
+                        return const EmptyState(
+                          title: 'No posts yet',
+                          subtitle: 'Be the first to share something with your campus.',
+                          icon: Icons.forum_outlined,
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: items.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, index) => _postCard(context, items[index]),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
+    );
+  }
+
+  Widget _postCard(BuildContext context, Map<String, dynamic> post) {
+    final id = '${post['id'] ?? ''}';
+    final content = '${post['content'] ?? ''}';
+    final author = '${post['authorId'] ?? ''}';
+    final likeCount = post['likeCount'];
+    final liked = _liked.contains(id);
+    final comments = ref.watch(communityCommentsStreamProvider(id));
+    final commentCount = comments.value?.length;
+    final reactions = ref.watch(communityReactionsStreamProvider(id));
+
+    return GlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ListTile(
+            leading: CircleAvatar(child: Text(author.isEmpty ? '?' : author.substring(0, 1).toUpperCase())),
+            title: Text(author.length > 8 ? '${author.substring(0, 8)}…' : (author.isEmpty ? 'Student' : author),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(content, style: const TextStyle(fontSize: 15)),
+          ),
+          if (_reactions.containsKey(id))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text('You reacted: ${_reactions[id]}', style: const TextStyle(fontSize: 12)),
+            ),
+          if (reactions.value != null && reactions.value!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Text('${reactions.value!.length} reaction(s)', style: const TextStyle(fontSize: 12)),
+            ),
+          Row(
+            children: [
+              IconButton(
+                tooltip: liked ? 'Unlike' : 'Like',
+                icon: Icon(liked ? Icons.favorite : Icons.favorite_border,
+                    size: 18, color: liked ? Colors.redAccent : null),
+                onPressed: () => _toggleLike(id, liked),
+              ),
+              Text('${likeCount ?? 0}'),
+              const SizedBox(width: 12),
+              IconButton(
+                tooltip: 'Comments',
+                icon: const Icon(Icons.comment_outlined, size: 18),
+                onPressed: () => _openComments(context, id),
+              ),
+              Text('${commentCount ?? post['commentCount'] ?? 0}'),
+              const Spacer(),
+              PopupMenuButton<String>(
+                tooltip: 'Reactions & report',
+                onSelected: (value) => _onMenu(id, value),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'react_heart', child: Text('React ❤️')),
+                  const PopupMenuItem(value: 'react_fire', child: Text('React 🔥')),
+                  const PopupMenuItem(value: 'report', child: Text('Report post')),
+                ],
+              ),
+            ],
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _createPost() async {
+    final content = _postCtrl.text.trim();
+    final universityId = ref.read(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
+    if (content.isEmpty || universityId.isEmpty) return;
+    setState(() => _posting = true);
+    try {
+      await ref.read(communityServiceProvider).createPost(content: content, universityId: universityId);
+      _postCtrl.clear();
+      ref.invalidate(communityPostsStreamProvider(universityId));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not post: $e')));
+    } finally {
+      if (mounted) setState(() => _posting = false);
+    }
+  }
+
+  Future<void> _toggleLike(String id, bool liked) async {
+    setState(() {
+      if (liked) {
+        _liked.remove(id);
+      } else {
+        _liked.add(id);
+      }
+    });
+    try {
+      await ref.read(communityServiceProvider).likePost(id);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          if (liked) {
+            _liked.add(id);
+          } else {
+            _liked.remove(id);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update like: $e')));
+      }
+    }
+  }
+
+  Future<void> _onMenu(String id, String value) async {
+    if (value == 'report') {
+      await _report('post', id);
+      return;
+    }
+    final reaction = value.replaceFirst('react_', '');
+    final already = _reactions[id] == reaction;
+    setState(() {
+      if (already) {
+        _reactions.remove(id);
+      } else {
+        _reactions[id] = reaction;
+      }
+    });
+    try {
+      await ref.read(communityServiceProvider).react(id, reaction, active: !already);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not save reaction: $e')));
+    }
+  }
+
+  Future<void> _report(String targetType, String targetId) async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('Why are you reporting this?'),
+        children: [
+          for (final option in reportReasons)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, option),
+              child: Text(option),
+            ),
+        ],
+      ),
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await ref.read(communityServiceProvider).report(targetType, targetId, reason);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Report submitted')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not report: $e')));
+    }
+  }
+
+  Future<void> _openComments(BuildContext context, String postId) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => CommentsSheet(postId: postId, onReport: (commentId) => _report('comment', commentId)),
+    );
+  }
+}
+
+class CommentsSheet extends ConsumerStatefulWidget {
+  const CommentsSheet({super.key, required this.postId, required this.onReport});
+
+  final String postId;
+  final Future<void> Function(String commentId) onReport;
+
+  @override
+  ConsumerState<CommentsSheet> createState() => _CommentsSheetState();
+}
+
+class _CommentsSheetState extends ConsumerState<CommentsSheet> {
+  final _controller = TextEditingController();
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final comments = ref.watch(communityCommentsStreamProvider(widget.postId));
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.7,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('Comments', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            ),
+            Expanded(
+              child: comments.when(
+                loading: () => const LoadingState(),
+                error: (error, _) => ErrorState(
+                  message: 'Could not load comments: $error',
+                  onRetry: () => ref.invalidate(communityCommentsStreamProvider(widget.postId)),
+                ),
+                data: (items) {
+                  if (items.isEmpty) {
+                    return const EmptyState(
+                      title: 'No comments yet',
+                      subtitle: 'Start the conversation.',
+                      icon: Icons.comment_outlined,
+                    );
+                  }
+                  return ListView.separated(
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, index) {
+                      final comment = items[index];
+                      final id = '${comment['id'] ?? ''}';
+                      return ListTile(
+                        title: Text('${comment['content'] ?? ''}'),
+                        subtitle: Text('${comment['authorId'] ?? ''}', style: const TextStyle(fontSize: 11)),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.flag_outlined, size: 16),
+                          onPressed: () => widget.onReport(id),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(children: [
+                Expanded(child: TextField(
+                  controller: _controller,
+                  decoration: const InputDecoration(hintText: 'Write a comment', border: OutlineInputBorder()),
+                )),
+                const SizedBox(width: 8),
+                _sending
+                    ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                    : ElevatedButton(onPressed: _send, child: const Text('Send')),
+              ]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _send() async {
+    final content = _controller.text.trim();
+    if (content.isEmpty) return;
+    setState(() => _sending = true);
+    try {
+      await ref.read(communityServiceProvider).addComment(widget.postId, content);
+      _controller.clear();
+      ref.invalidate(communityCommentsStreamProvider(widget.postId));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not comment: $e')));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 }

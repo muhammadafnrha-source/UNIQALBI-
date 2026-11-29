@@ -7,8 +7,14 @@ import 'pages/universities_page.dart';
 import 'pages/university_structure_page.dart';
 import 'pages/users_page.dart';
 import 'pages/services_page.dart';
+import 'pages/listings_page.dart';
+import 'pages/providers_page.dart';
+import 'pages/banners_page.dart';
+import 'pages/announcements_page.dart';
 import 'pages/food_orders_page.dart';
 import 'pages/pricing_page.dart';
+import 'pages/settings_page.dart';
+import 'pages/roles_page.dart';
 import 'pages/moderation_page.dart';
 import 'pages/notifications_page.dart';
 import 'pages/uniqsnap_page.dart';
@@ -61,9 +67,15 @@ final adminRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/universities', builder: (_, __) => const UniversitiesPage()),
           GoRoute(path: '/structure', builder: (_, __) => const UniversityStructurePage()),
           GoRoute(path: '/users', builder: (_, __) => const UsersPage()),
+          GoRoute(path: '/providers', builder: (_, __) => const ProvidersPage()),
           GoRoute(path: '/services', builder: (_, __) => const ServicesPage()),
+          GoRoute(path: '/listings', builder: (_, __) => const ListingsPage()),
+          GoRoute(path: '/banners', builder: (_, __) => const BannersPage()),
+          GoRoute(path: '/announcements', builder: (_, __) => const AnnouncementsPage()),
           GoRoute(path: '/food/orders', builder: (_, __) => const FoodOrdersPage()),
           GoRoute(path: '/pricing', builder: (_, __) => const PricingPage()),
+          GoRoute(path: '/settings', builder: (_, __) => const SettingsPage()),
+          GoRoute(path: '/roles', builder: (_, __) => const RolesPage()),
           GoRoute(path: '/moderation', builder: (_, __) => const ModerationPage()),
           GoRoute(path: '/notifications', builder: (_, __) => const NotificationsPage()),
           GoRoute(path: '/uniqsnap', builder: (_, __) => const UniqSnapPage()),

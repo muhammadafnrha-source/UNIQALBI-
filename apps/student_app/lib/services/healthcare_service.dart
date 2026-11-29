@@ -7,6 +7,10 @@ final healthcareServiceProvider = Provider<HealthcareService>((ref) {
   return HealthcareService(ref.watch(offlineCacheProvider));
 });
 
+final healthcareProvidersProvider = FutureProvider<List<Map<String, dynamic>>>((ref) {
+  return ref.watch(healthcareServiceProvider).getProviders();
+});
+
 class HealthcareService {
   final OfflineCache _cache;
   HealthcareService(this._cache);

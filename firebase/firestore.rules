@@ -12,7 +12,12 @@ service cloud.firestore {
     function isPlatform() { return role() == 'platform_admin'; }
     function isUniAdmin() { return role() == 'university_admin'; }
     function isAdmin() { return isSuper() || isPlatform() || isUniAdmin(); }
+    function isContentAdmin() { return isAdmin() || role() == 'content_moderator' || role() == 'operations_manager'; }
+    function isPrivileged() { return isSuper() || isPlatform(); }
     function sameUniversity(res) { return universityId() != null && res.data.universityId == universityId(); }
+    function isSameUniversityValue(value) { return universityId() != null && value == universityId(); }
+    function hasOnlyChanged(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
+    function hasChanged(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasAny(fields); }
     // Only super admins may change roles; platform/university admins can edit
     // other profile fields but must not escalate privileges.
     function roleUnchanged(res) { return request.resource.data.get('role', res.data.get('role', '')) == res.data.get('role', ''); }
@@ -33,44 +38,49 @@ service cloud.firestore {
     // Universities (public read)
     match /universities/{id} {
       allow read: if true;
-      allow write: if isSuper() || isPlatform();
+      allow write: if isPrivileged();
     }
     match /campuses/{id} {
       allow read: if true;
-      allow write: if isSuper() || isPlatform() || isUniAdmin();
+      allow write: if isAdmin();
     }
-    match /faculties/{fid} { allow read: if true; allow write: if isSuper() || isPlatform() || isUniAdmin(); }
-    match /departments/{did} { allow read: if true; allow write: if isSuper() || isPlatform() || isUniAdmin(); }
-    match /degree_programmes/{pid} { allow read: if true; allow write: if isSuper() || isPlatform() || isUniAdmin(); }
+    match /faculties/{fid} { allow read: if true; allow write: if isAdmin(); }
+    match /departments/{did} { allow read: if true; allow write: if isAdmin(); }
+    match /degree_programmes/{pid} { allow read: if true; allow write: if isAdmin(); }
 
-    // Config (public read)
-    match /app_config/{id} { allow read: if true; allow write: if isSuper() || isPlatform(); }
-    match /login_config/{id} { allow read: if true; allow write: if isSuper() || isPlatform(); }
-    match /dashboard_config/{id} { allow read: if true; allow write: if isSuper() || isPlatform(); }
-    match /university_config/{id} { allow read: if true; allow write: if isSuper() || isPlatform(); }
+    // Config (public read, Worker-only writes)
+    match /app_config/{id} { allow read: if true; allow write: if false; }
+    match /login_config/{id} { allow read: if true; allow write: if false; }
+    match /dashboard_config/{id} { allow read: if true; allow write: if false; }
+    match /university_config/{id} { allow read: if true; allow write: if false; }
+    match /feature_config/{id} { allow read: if true; allow write: if false; }
 
-    // Service categories (public read)
+    // Catalogues (public read; privileged platform writes, normally via Worker)
     match /service_categories/{id} {
       allow read: if true;
-      allow write: if isSuper() || isPlatform();
+      allow write: if isPrivileged();
     }
+    match /food_categories/{id} { allow read: if true; allow write: if isAdmin(); }
     match /university_services/{id} {
       allow read: if true;
-      allow write: if isSuper() || isPlatform() || isUniAdmin();
+      allow write: if isAdmin();
     }
 
     // Vendors
     match /vendors/{id} {
       allow read: if true;
       allow create: if isSignedIn();
-      allow update: if isSuper() || isPlatform() || isUniAdmin() || resource.data.userId == uid();
+      allow update: if isAdmin() || resource.data.userId == uid();
       allow delete: if isSuper();
     }
 
     // Food
-    match /food_categories/{id} { allow read: if true; allow write: if isAdmin(); }
-    match /food_items/{id} { allow read: if true; allow write: if isAdmin() || get(/databases/$(database)/documents/vendors/$(resource.data.vendorId)).data.userId == uid(); }
-    match /food_menus/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /food_items/{id} {
+      allow read: if true;
+      allow update: if isAdmin() || get(/databases/$(database)/documents/vendors/$(resource.data.vendorId)).data.userId == uid();
+      allow create, delete: if false;
+    }
+    match /food_menus/{id} { allow read: if true; allow write: if false; }
     match /food_orders/{id} {
       allow read: if isSignedIn() && (resource.data.studentId == uid() || isAdmin() || get(/databases/$(database)/documents/vendors/$(resource.data.vendorId)).data.userId == uid());
       allow create: if isSignedIn() && request.resource.data.studentId == uid();
@@ -79,7 +89,7 @@ service cloud.firestore {
     }
     match /collection_points/{id} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
     // Transport
@@ -98,10 +108,9 @@ service cloud.firestore {
     // Accommodation
     match /accommodation_providers/{id} { allow read: if true; allow write: if isAdmin(); }
     match /accommodation_listings/{id} {
-      allow read: if resource.data.status == 'approved' || isAdmin() || resource.data.providerId == uid();
-      allow create: if isSignedIn();
-      allow update: if isAdmin() || resource.data.providerId == uid();
-      allow delete: if isSuper();
+      allow read: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.providerId == uid());
+      allow update: if isAdmin() || (isSignedIn() && resource.data.providerId == uid() && !hasChanged(['status','approvalStatus','available']));
+      allow create, delete: if false;
     }
     match /accommodation_requests/{id} {
       allow read: if isSignedIn() && (resource.data.studentId == uid() || isAdmin());
@@ -121,10 +130,9 @@ service cloud.firestore {
     // Jobs
     match /employers/{id} { allow read: if true; allow write: if isAdmin(); }
     match /job_listings/{id} {
-      allow read: if resource.data.status == 'approved' || isAdmin() || resource.data.employerId == uid();
-      allow create: if isSignedIn();
-      allow update: if isAdmin() || resource.data.employerId == uid();
-      allow delete: if isSuper();
+      allow read: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.employerId == uid());
+      allow update: if isAdmin() || (isSignedIn() && resource.data.employerId == uid() && !hasChanged(['status','approvalStatus']));
+      allow create, delete: if false;
     }
     match /job_applications/{id} {
       allow read: if isSignedIn() && (resource.data.studentId == uid() || isAdmin() || get(/databases/$(database)/documents/job_listings/$(resource.data.jobId)).data.employerId == uid());
@@ -132,23 +140,70 @@ service cloud.firestore {
       allow update: if isAdmin() || get(/databases/$(database)/documents/job_listings/$(resource.data.jobId)).data.employerId == uid();
     }
 
-    // Community
+    // v2 service listings: public read only when approved and available.
+    // All writes (including status changes) go through the Worker.
+    match /service_listings/{id} {
+      allow read: if (resource.data.approvalStatus == 'approved' && resource.data.available == true)
+        || isAdmin() || (isSignedIn() && (resource.data.providerId == uid() || resource.data.vendorId == uid()));
+      allow write: if false;
+    }
+    // Legacy listing collection remains read-only from clients after migration.
+    match /listings/{id} {
+      allow read: if resource.data.status == 'approved' || isAdmin() || (isSignedIn() && resource.data.providerId == uid());
+      allow write: if false;
+    }
+
+    // Admin content (public read only in the published/active state)
+    match /banners/{id} {
+      allow read: if resource.data.status == 'active' || isContentAdmin();
+      allow write: if false;
+    }
+    match /announcements/{id} {
+      allow read: if resource.data.status == 'published' || isContentAdmin();
+      allow write: if false;
+    }
+
+    // Provider profiles: owner/admin read, Worker-only writes.
+    match /provider_profiles/{profileId} {
+      allow read: if isSignedIn() && (profileId == uid() || isAdmin());
+      allow write: if false;
+    }
+
+    // Community: signed-in, same-university reads; writes are Worker-mediated.
     match /community_posts/{id} {
-      allow read: if resource.data.status == 'published';
-      allow create: if isSignedIn() && request.resource.data.authorId == uid();
-      allow update: if isSignedIn() && (resource.data.authorId == uid() || isAdmin() || role() == 'content_moderator');
+      allow read: if isSignedIn() && (
+        isContentAdmin() || resource.data.scope == 'global' || sameUniversity(resource)
+      );
+      allow create: if isSignedIn() && request.resource.data.authorId == uid()
+        && (request.resource.data.get('universityId', null) == null || isSameUniversityValue(request.resource.data.universityId));
+      allow update: if isSignedIn() && (
+        (resource.data.authorId == uid() && !hasChanged(['status','universityId','authorId','likeCount','commentCount'])) ||
+        isContentAdmin()
+      );
       allow delete: if isSuper() || (isSignedIn() && resource.data.authorId == uid());
     }
     match /community_comments/{id} {
-      allow read: if true;
-      allow create: if isSignedIn() && request.resource.data.authorId == uid();
-      allow update: if isSignedIn() && (resource.data.authorId == uid() || isAdmin() || role() == 'content_moderator');
+      allow read: if isSignedIn() && (
+        isContentAdmin() || resource.data.get('universityId', null) == null || sameUniversity(resource)
+      );
+      allow create: if isSignedIn() && request.resource.data.authorId == uid()
+        && (request.resource.data.get('universityId', null) == null || isSameUniversityValue(request.resource.data.universityId));
+      allow update: if isSignedIn() && (
+        (resource.data.authorId == uid() && !hasChanged(['status','universityId','authorId','postId'])) ||
+        isContentAdmin()
+      );
       allow delete: if isSuper() || (isSignedIn() && resource.data.authorId == uid());
     }
+    match /community_reactions/{id} {
+      allow read: if isSignedIn() && resource.data.userId == uid();
+      allow create: if isSignedIn() && request.resource.data.userId == uid();
+      allow delete: if isSignedIn() && resource.data.userId == uid();
+      allow update: if false;
+    }
     match /community_reports/{id} {
-      allow read: if isAdmin() || role() == 'content_moderator';
+      allow read: if isContentAdmin();
       allow create: if isSignedIn();
-      allow update: if isAdmin() || role() == 'content_moderator';
+      allow update: if isContentAdmin();
     }
     match /user_follows/{id} {
       allow read: if true;
@@ -188,13 +243,18 @@ service cloud.firestore {
     match /coupons/{id} { allow read: if true; allow write: if isAdmin(); }
     match /promotions/{id} { allow read: if true; allow write: if isAdmin(); }
 
-    // Notifications
+    // Notifications: owner inbox only, Worker-only creation.
     match /notifications/{id} {
       allow read: if isSignedIn() && (resource.data.userId == uid() || isAdmin());
-      allow create: if isAdmin();
+      allow create: if false;
       allow update: if isSignedIn() && resource.data.userId == uid() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read','updatedAt']);
     }
-    match /announcements/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /admin_notifications/{id} { allow read: if isContentAdmin(); allow write: if false; }
+    // Per-user preferences are synced through /api/notifications/preferences.
+    match /notification_preferences/{preferenceUserId} {
+      allow read: if isSignedIn() && preferenceUserId == uid();
+      allow write: if false;
+    }
 
     // Support
     match /support_tickets/{id} {
@@ -211,9 +271,9 @@ service cloud.firestore {
       allow delete: if isSuper();
     }
 
-    // Roles / permissions
-    match /roles/{id} { allow read: if isSignedIn(); allow write: if isSuper(); }
-    match /permissions/{id} { allow read: if isSignedIn(); allow write: if isSuper(); }
+    // Roles / permissions (Worker-only writes)
+    match /roles/{id} { allow read: if isSignedIn(); allow write: if false; }
+    match /permissions/{id} { allow read: if isSignedIn(); allow write: if false; }
 
     // User verifications
     match /user_verifications/{id} {
@@ -223,18 +283,18 @@ service cloud.firestore {
     }
 
     // Coming soon
-    match /coming_soon_pages/{id} { allow read: if true; allow write: if isSuper(); }
+    match /coming_soon_pages/{id} { allow read: if true; allow write: if false; }
     match /coming_soon_waitlists/{id} {
       allow read: if isAdmin();
       allow create: if true;
     }
 
-    // Analytics & audit
+    // Analytics & audit: immutable to clients.
     match /analytics_daily/{id} { allow read: if isAdmin(); allow write: if false; }
-    match /audit_logs/{id} { allow read: if isSuper() || isPlatform(); allow write: if false; }
+    match /audit_logs/{id} { allow read: if isPrivileged(); allow write: if false; }
 
     // System settings
-    match /system_settings/{id} { allow read: if isSignedIn(); allow write: if isSuper(); }
+    match /system_settings/{id} { allow read: if isSignedIn(); allow write: if false; }
 
     // Reports
     match /deletion_requests/{id} { allow read: if isSignedIn() && resource.data.userId == uid(); allow create: if isSignedIn(); }

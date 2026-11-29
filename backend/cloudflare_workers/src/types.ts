@@ -13,6 +13,13 @@ export interface Env {
   R2_ACCOUNT_ID?: string;
   PAYMENT_GATEWAY_SECRET?: string;
   APP_CHECK_KEY?: string;
+  /** Comma-separated additional CORS origins (exact origin, no wildcards). */
+  ALLOWED_ORIGINS?: string;
+  /** Set to "true" to prefer firebase-admin/auth instead of Identity Toolkit REST. */
+  USE_FIREBASE_ADMIN_AUTH?: string;
+  /** Optional CDN/custom-domain bases; when absent, /media/<bucket>/<key> serves the object. */
+  PUBLIC_ASSETS_BASE_URL?: string;
+  COMMUNITY_MEDIA_BASE_URL?: string;
 }
 
 export interface DecodedToken {
@@ -32,9 +39,21 @@ export interface AuthedUser {
   rawToken: string;
 }
 
+export interface ProviderProfile {
+  uid: string;
+  email: string | null;
+  displayName: string;
+  universityId: string | null;
+  serviceCategoryKeys: string[];
+  serviceCategoryIds: string[];
+  status: string;
+  approved: boolean;
+}
+
 export type Variables = {
   user: AuthedUser;
   requestId: string;
+  providerProfile?: ProviderProfile;
 };
 
 export class AppError extends Error {

@@ -1,23 +1,36 @@
 // apps/student_app/test/home_test.dart
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:uniqalbi_student_app/data/local/cache_providers.dart';
-import 'package:uniqalbi_student_app/features/university/university_providers.dart';
-import 'test_helpers.dart';
 import 'package:uniqalbi_student_app/features/home/home_screen.dart';
+import 'package:uniqalbi_student_app/features/university/university_providers.dart';
+import 'package:uniqalbi_student_app/services/realtime_providers.dart';
+import 'package:uniqalbi_student_app/utils/app_helpers.dart';
+
+import 'test_helpers.dart';
 
 void main() {
-  testWidgets('HomeScreen renders', (tester) async {
+  testWidgets('HomeScreen renders a dynamic greeting and live service tiles', (tester) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         offlineCacheProvider.overrideWithValue(emptyOfflineCache()),
+        authUidProvider.overrideWith((ref) => Stream.value(null)),
+        currentUserDocProvider.overrideWith((ref) => Stream.value(null)),
         selectedUniversityProvider.overrideWithValue(const AsyncValue.data(null)),
+        currentDisplayNameProvider.overrideWithValue('Ada Lovelace'),
+        ownNotificationsStreamProvider.overrideWith((ref) => Stream.value(const [])),
+        activeBannersStreamProvider.overrideWith((ref) => Stream.value(const [])),
+        serviceCategoriesStreamProvider.overrideWith((ref) => Stream.value(const [])),
+        publishedAnnouncementsStreamProvider.overrideWith((ref) => Stream.value(const [])),
       ],
       child: const MaterialApp(home: HomeScreen()),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('Good morning, Student'), findsOneWidget);
-    expect(find.text('Services'), findsAtLeastNWidgets(1));
+
+    expect(find.text(greetingFor(DateTime.now(), 'Ada Lovelace')), findsOneWidget);
+    expect(find.text('Services'), findsWidgets);
+    expect(find.text('Highlights'), findsOneWidget);
+    expect(find.text('No services available yet'), findsOneWidget);
   });
 }

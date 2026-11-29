@@ -5,6 +5,7 @@ import type { Env, Variables } from "../types";
 import { Errors } from "../types";
 import { getGoogleAccessToken, SCOPES } from "../services/googleAuth";
 import { privilegedFetch } from "../services/firestore";
+import { assertUniversityScope } from "../middleware/auth";
 
 export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -14,23 +15,26 @@ const FS = (env: Env) => `https://firestore.googleapis.com/v1/projects/${env.FIR
 userRoutes.get("/search", async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   if (q.length < 2) return c.json({ data: [] });
+  const caller = c.get("user");
+  const requestedUniversityId = c.req.query("universityId");
+  assertUniversityScope(caller, requestedUniversityId ?? undefined);
+  const universityId = requestedUniversityId ?? caller.universityId;
   const token = await getGoogleAccessToken(c.env, SCOPES.datastore);
   const upper = `${q}\uf8ff`;
+  const filters: any[] = [
+    { fieldFilter: { field: { fieldPath: "displayName" }, op: "GREATER_THAN_OR_EQUAL", value: { stringValue: q } } },
+    { fieldFilter: { field: { fieldPath: "displayName" }, op: "LESS_THAN_OR_EQUAL", value: { stringValue: upper } } },
+  ];
+  if (universityId) {
+    filters.push({ fieldFilter: { field: { fieldPath: "universityId" }, op: "EQUAL", value: { stringValue: universityId } } });
+  }
   const res = await fetch(`${FS(c.env)}/:runQuery`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       structuredQuery: {
         from: [{ collectionId: "users" }],
-        where: {
-          compositeFilter: {
-            op: "AND",
-            filters: [
-              { fieldFilter: { field: { fieldPath: "displayName" }, op: "GREATER_THAN_OR_EQUAL", value: { stringValue: q } } },
-              { fieldFilter: { field: { fieldPath: "displayName" }, op: "LESS_THAN_OR_EQUAL", value: { stringValue: upper } } },
-            ],
-          },
-        },
+        where: { compositeFilter: { op: "AND", filters } },
         limit: 20,
       },
     }),
@@ -52,7 +56,8 @@ userRoutes.get("/search", async (c) => {
 const updateMeSchema = z.object({
   displayName: z.string().min(1).max(80).optional(),
   phone: z.string().max(20).optional(),
-  photoUrl: z.string().url().optional(),
+  // null removes the avatar; Firestore stores an explicit nullValue.
+  photoUrl: z.union([z.string().url(), z.null()]).optional(),
   address: z.string().max(200).optional(),
   emergencyContact: z.string().max(100).optional(),
   facultyId: z.string().optional(),
@@ -97,7 +102,7 @@ userRoutes.patch("/", async (c) => {
   const mask: string[] = [];
   for (const [k, v] of Object.entries(parsed.data)) {
     if (v === undefined) continue;
-    fields[k] = typeof v === "string" ? { stringValue: v } : v;
+    fields[k] = v === null ? { nullValue: null } : typeof v === "string" ? { stringValue: v } : v;
     mask.push(k);
   }
   fields.updatedAt = { timestampValue: new Date().toISOString() };

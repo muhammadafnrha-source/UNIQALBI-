@@ -4,7 +4,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import type { Env, Variables } from "../types";
 import { Errors } from "../types";
-import { requireRole, requirePermission } from "../middleware/auth";
+import { requireRole, requirePermission, assertUniversityScope } from "../middleware/auth";
 import { completeDeletionJob, privilegedFetch, writeAudit } from "../services/firestore";
 
 export const adminRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -14,10 +14,10 @@ adminRoutes.use("*", async (c, next) => {
   const user = c.get("user");
   const privileged = ["super_admin", "platform_admin", "university_admin", "operations_manager", "finance_manager", "content_moderator", "customer_support_agent"];
   if (!privileged.includes(user.role)) throw Errors.forbidden();
+  const universityId = c.req.query("universityId");
+  if (universityId) assertUniversityScope(user, universityId);
   await next();
 });
-
-const FS = (env: Env) => `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
 type AdminContext = Context<{ Bindings: Env; Variables: Variables }>;
 
@@ -234,7 +234,7 @@ adminRoutes.delete("/universities/:id", async (c) => {
 adminRoutes.get("/users", async (c) => {
   const universityId = c.req.query("universityId");
   const role = c.req.query("role");
-  const res = await fetch(`${FS(c.env)}/users?pageSize=200`);
+  const res = await privilegedFetch(c.env, "users?pageSize=200");
   const d = (await res.json()) as { documents?: any[] };
   let docs = d.documents ?? [];
   if (universityId) docs = docs.filter((x: any) => x.fields?.universityId?.stringValue === universityId);
@@ -246,24 +246,30 @@ adminRoutes.patch("/users/:id", async (c) => {
   const user = c.get("user");
   if (!["super_admin", "platform_admin", "university_admin"].includes(user.role)) throw Errors.forbidden();
   const id = c.req.param("id");
-  const body = await c.req.json();
-  const now = new Date().toISOString();
-  const fields: any = { updatedAt: { timestampValue: now }, updatedBy: { stringValue: user.uid } };
-  const mask = ["updatedAt", "updatedBy"];
-  for (const k of ["role", "status", "universityId", "campusId"]) {
-    if (body[k] !== undefined) {
-      fields[k] = { stringValue: body[k] };
-      mask.push(k);
-    }
-  }
-  // Prevent privileged role assignment by non-super admins
+  const parsed = z.object({
+    role: z.enum(["student", "provider", "super_admin", "platform_admin", "university_admin", "operations_manager", "finance_manager", "content_moderator", "customer_support_agent"]).optional(),
+    status: z.enum(["active", "inactive", "suspended", "disabled"]).optional(),
+    universityId: z.string().min(1).max(128).optional(),
+    campusId: z.string().max(128).optional(),
+  }).safeParse(await c.req.json());
+  if (!parsed.success) throw Errors.validation("Invalid user update", parsed.error.flatten());
+  const body = parsed.data;
   if (body.role && ["super_admin", "platform_admin"].includes(body.role) && user.role !== "super_admin") {
     throw Errors.forbidden("Cannot assign privileged role");
   }
-  const url = `${FS(c.env)}/users/${id}?updateMask.fieldPaths=${mask.join("&updateMask.fieldPaths=")}`;
-  const r = await fetch(url, {
+  if (body.universityId) assertUniversityScope(user, body.universityId);
+  const existing = await privilegedFetch(c.env, `users/${encodeURIComponent(id)}`);
+  if (!existing.ok) throw Errors.notFound("User not found");
+  const current = parseDoc(await existing.json());
+  if (user.role === "university_admin") assertUniversityScope(user, (current.universityId as string | undefined) ?? null);
+  const now = new Date().toISOString();
+  const fields: Record<string, unknown> = { updatedAt: { timestampValue: now }, updatedBy: { stringValue: user.uid } };
+  for (const [k, v] of Object.entries(body)) {
+    if (v !== undefined) fields[k] = { stringValue: v };
+  }
+  const mask = Object.keys(fields).map((m) => `updateMask.fieldPaths=${m}`).join("&");
+  const r = await privilegedFetch(c.env, `users/${encodeURIComponent(id)}?${mask}`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields }),
   });
   if (!r.ok) throw Errors.internal("Failed to update user");
@@ -271,42 +277,110 @@ adminRoutes.patch("/users/:id", async (c) => {
   return c.json({ data: { id } });
 });
 
-// --- Config management ---
+// --- Config management (versioned, key-specific) ---
+const CONFIG_COLLECTIONS: Record<string, string> = {
+  app: "app_config",
+  login: "login_config",
+  dashboard: "dashboard_config",
+  university: "university_config",
+  system: "system_settings",
+  features: "feature_config",
+};
+
+function configCollection(key: string): string {
+  const collection = CONFIG_COLLECTIONS[key] ?? (key.endsWith("_config") ? key : null);
+  if (!collection || !/^[a-z][a-z0-9_]*$/.test(collection)) throw Errors.notFound("Unknown config key");
+  return collection;
+}
+
+// Optional dynamic index. Older clients fall back to their canonical sections.
+adminRoutes.get("/config", (c) => c.json({ data: Object.keys(CONFIG_COLLECTIONS) }));
+
 adminRoutes.get("/config/:key", async (c) => {
   const key = c.req.param("key");
-  const res = await fetch(`${FS(c.env)}/${key}/global`.replace("//", "/"));
-  // generic: try app_config
-  const r = await fetch(`${FS(c.env)}/app_config/global`);
-  if (!r.ok) return c.json({ data: null });
-  return c.json({ data: await r.json() });
+  const collection = configCollection(key);
+  const docId = c.req.query("universityId") ?? "global";
+  assertUniversityScope(c.get("user"), docId === "global" ? undefined : docId);
+  const res = await privilegedFetch(c.env, `${collection}/${encodeURIComponent(docId)}`);
+  if (!res.ok) return c.json({ data: null });
+  return c.json({ data: parseDoc(await res.json()) });
 });
 
-adminRoutes.put("/config/:key", async (c) => {
-  const user = c.get("user");
-  if (user.role !== "super_admin" && user.role !== "platform_admin") throw Errors.forbidden();
-  const key = c.req.param("key");
-  const body = await c.req.json();
-  const now = new Date().toISOString();
-  const collection = key === "app" ? "app_config" : key === "login" ? "login_config" : key === "dashboard" ? "dashboard_config" : "app_config";
-  const docId = body.universityId ?? "global";
-  const url = `${FS(c.env)}/${collection}?documentId=${docId}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ fields: { ...body.fields, updatedAt: { timestampValue: now }, updatedBy: { stringValue: user.uid } } }),
-  });
-  // If exists, patch instead
-  if (!res.ok) {
-    const patchUrl = `${FS(c.env)}/${collection}/${docId}?updateMask.fieldPaths=updatedAt`;
-    await fetch(patchUrl, { method: "PATCH", headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ fields: { updatedAt: { timestampValue: now } } }) });
+/** Accept both `{ values: {...} }` and a plain values object. */
+function readConfigBody(raw: unknown): {
+  values: Record<string, unknown>;
+  status: string;
+  universityId: string | null;
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw Errors.validation("Invalid config body");
   }
-  await audit(c, "config.update", "app_config", docId, { key });
-  return c.json({ data: { key, docId } });
-});
+  const body = raw as Record<string, unknown>;
+  const wrapped = Object.prototype.hasOwnProperty.call(body, "values");
+  let values: Record<string, unknown>;
+  if (wrapped) {
+    if (!body.values || typeof body.values !== "object" || Array.isArray(body.values)) {
+      throw Errors.validation("values must be an object");
+    }
+    values = body.values as Record<string, unknown>;
+  } else {
+    values = Object.fromEntries(
+      Object.entries(body).filter(([key, value]) =>
+        key !== "universityId" &&
+        !(key === "status" && typeof value === "string" && ["active", "inactive"].includes(value))),
+    );
+  }
+  if (Object.keys(values).length === 0) throw Errors.validation("values cannot be empty");
+  const status = typeof body.status === "string" && ["active", "inactive"].includes(body.status)
+    ? body.status
+    : "active";
+  const universityId = typeof body.universityId === "string" && body.universityId
+    ? body.universityId
+    : null;
+  return { values, status, universityId };
+}
+
+async function saveConfig(c: Context<{ Bindings: Env; Variables: Variables }>) {
+  const user = c.get("user");
+  if (!PLATFORM_ROLES.includes(user.role)) throw Errors.forbidden();
+  const key = c.req.param("key") ?? "";
+  const collection = configCollection(key);
+  const { values, status, universityId } = readConfigBody(await c.req.json());
+  const docId = universityId ?? "global";
+  if (docId !== "global") assertUniversityScope(user, docId);
+  const existing = await privilegedFetch(c.env, `${collection}/${encodeURIComponent(docId)}`);
+  const current = existing.ok ? parseDoc(await existing.json()) : null;
+  const version = typeof current?.version === "number" ? current.version + 1 : 1;
+  const now = new Date().toISOString();
+  const fields: Record<string, unknown> = {
+    key: { stringValue: key },
+    version: { integerValue: String(version) },
+    values: toValue(values),
+    status: { stringValue: status },
+    updatedAt: { timestampValue: now },
+    updatedBy: { stringValue: user.uid },
+  };
+  const mask = Object.keys(fields).map((m) => `updateMask.fieldPaths=${m}`).join("&");
+  const res = existing.ok
+    ? await privilegedFetch(c.env, `${collection}/${encodeURIComponent(docId)}?${mask}`, {
+        method: "PATCH",
+        body: JSON.stringify({ fields }),
+      })
+    : await privilegedFetch(c.env, `${collection}?documentId=${encodeURIComponent(docId)}`, {
+        method: "POST",
+        body: JSON.stringify({ fields: { ...fields, createdAt: { timestampValue: now }, createdBy: { stringValue: user.uid } } }),
+      });
+  if (!res.ok) throw Errors.internal("Failed to save config");
+  await audit(c, "config.update", collection, docId, { key: key || "", version: String(version) });
+  return c.json({ data: { key, docId, version, status } });
+}
+
+adminRoutes.put("/config/:key", saveConfig);
+adminRoutes.post("/config/:key", saveConfig);
 
 // --- Service management ---
 adminRoutes.get("/services", async (c) => {
-  const res = await fetch(`${FS(c.env)}/service_categories?pageSize=200`);
+  const res = await privilegedFetch(c.env, "service_categories?pageSize=200");
   const d = (await res.json()) as { documents?: unknown[] };
   return c.json({ data: d.documents ?? [] });
 });
@@ -330,9 +404,8 @@ adminRoutes.post("/services", async (c) => {
       updatedAt: { timestampValue: now },
     },
   };
-  const res = await fetch(`${FS(c.env)}/service_categories?documentId=${id}`, {
+  const res = await privilegedFetch(c.env, `service_categories?documentId=${id}`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify(doc),
   });
   if (!res.ok) throw Errors.internal("Failed to create service");
@@ -396,7 +469,10 @@ adminRoutes.get("/food/orders", async (c) => {
       limit: 100,
     },
   };
-  const res = await fetch(`${FS(c.env)}/:runQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const res = await privilegedFetch(c.env, ":runQuery", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
   if (!res.ok) return c.json({ data: [] });
   const rows = (await res.json()) as { document?: any }[];
   let docs = rows.map((r) => r.document).filter(Boolean) as any[];
@@ -406,12 +482,10 @@ adminRoutes.get("/food/orders", async (c) => {
 });
 
 adminRoutes.post("/food/vendors/:id/approve", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/vendors/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `vendors/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "active" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "food.vendor.approve", "vendor", id);
@@ -420,12 +494,10 @@ adminRoutes.post("/food/vendors/:id/approve", async (c) => {
 
 // --- Accommodation admin ---
 adminRoutes.post("/accommodation/listings/:id/approve", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/accommodation_listings/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `accommodation_listings/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "approved" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "accommodation.listing.approve", "accommodation_listing", id);
@@ -433,12 +505,10 @@ adminRoutes.post("/accommodation/listings/:id/approve", async (c) => {
 });
 
 adminRoutes.post("/accommodation/listings/:id/reject", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/accommodation_listings/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `accommodation_listings/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "rejected" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "accommodation.listing.reject", "accommodation_listing", id);
@@ -447,12 +517,10 @@ adminRoutes.post("/accommodation/listings/:id/reject", async (c) => {
 
 // --- Healthcare admin ---
 adminRoutes.post("/healthcare/providers/:id/verify", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/healthcare_providers/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `healthcare_providers/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "verified" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "healthcare.provider.verify", "healthcare_provider", id);
@@ -461,12 +529,10 @@ adminRoutes.post("/healthcare/providers/:id/verify", async (c) => {
 
 // --- Jobs admin ---
 adminRoutes.post("/jobs/:id/approve", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/job_listings/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `job_listings/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "approved" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "job.approve", "job_listing", id);
@@ -474,12 +540,10 @@ adminRoutes.post("/jobs/:id/approve", async (c) => {
 });
 
 adminRoutes.post("/jobs/:id/reject", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/job_listings/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `job_listings/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "rejected" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "job.reject", "job_listing", id);
@@ -488,18 +552,16 @@ adminRoutes.post("/jobs/:id/reject", async (c) => {
 
 // --- Community moderation ---
 adminRoutes.get("/community/reports", async (c) => {
-  const res = await fetch(`${FS(c.env)}/community_reports?pageSize=200`);
+  const res = await privilegedFetch(c.env, "community_reports?pageSize=200");
   const d = (await res.json()) as { documents?: unknown[] };
   return c.json({ data: d.documents ?? [] });
 });
 
 adminRoutes.post("/community/posts/:id/remove", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/community_posts/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `community_posts/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "removed" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "community.post.remove", "community_post", id);
@@ -507,12 +569,10 @@ adminRoutes.post("/community/posts/:id/remove", async (c) => {
 });
 
 adminRoutes.post("/community/users/:id/suspend", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  await fetch(`${FS(c.env)}/users/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
+  await privilegedFetch(c.env, `users/${encodeURIComponent(id)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields: { status: { stringValue: "suspended" }, updatedAt: { timestampValue: now } } }),
   });
   await audit(c, "community.user.suspend", "user", id);
@@ -770,7 +830,6 @@ adminRoutes.get("/audit-logs", async (c) => {
 
 // --- Support admin ---
 adminRoutes.patch("/support/tickets/:id", async (c) => {
-  const user = c.get("user");
   const id = c.req.param("id");
   const body = await c.req.json();
   const now = new Date().toISOString();
@@ -779,10 +838,9 @@ adminRoutes.patch("/support/tickets/:id", async (c) => {
   if (body.status) { fields.status = { stringValue: body.status }; mask.push("status"); }
   if (body.assignedTo) { fields.assignedTo = { stringValue: body.assignedTo }; mask.push("assignedTo"); }
   if (body.priority) { fields.priority = { stringValue: body.priority }; mask.push("priority"); }
-  const url = `${FS(c.env)}/support_tickets/${id}?updateMask.fieldPaths=${mask.join("&updateMask.fieldPaths=")}`;
-  await fetch(url, {
+  const url = `support_tickets/${encodeURIComponent(id)}?updateMask.fieldPaths=${mask.join("&updateMask.fieldPaths=")}`;
+  await privilegedFetch(c.env, url, {
     method: "PATCH",
-    headers: { Authorization: `Bearer ${user.rawToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields }),
   });
   await audit(c, "support.ticket.update", "support_ticket", id, {

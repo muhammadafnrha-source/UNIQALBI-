@@ -47,14 +47,16 @@ Build each Flutter web app with the deployed Worker URL, copy `build/web` into
 ```bash
 flutter build web --release \
   --dart-define=API_BASE_URL=https://uniqalbi-api.uniqalbi.workers.dev \
-  --dart-define=APP_ENV=dev
+  --dart-define=APP_ENV=production
 
-# PowerShell
-$env:FIREBASE_HOSTING_UPLOAD_CONCURRENCY = "1"
-npx --yes firebase-tools@13.35.1 deploy --only hosting:student --project uniqalbi-dev --non-interactive
-npx --yes firebase-tools@13.35.1 deploy --only hosting:admin --project uniqalbi-dev --non-interactive
-npx --yes firebase-tools@13.35.1 deploy --only hosting:provider --project uniqalbi-dev --non-interactive
+# PowerShell — use the single command for full release verification
+./scripts/deploy_all.ps1 -ApiBaseUrl https://uniqalbi-api.uniqalbi.workers.dev -FirebaseProject uniqalbi-dev
 ```
+
+`scripts/deploy_all.ps1` rebuilds all three web apps, the Student APK, copies
+each `build/web` into the matching Firebase Hosting target, deploys Worker,
+rules/indexes and hosting, and supports `-Skip*` switches for partial runs.
+`scripts/verify_live.mjs` checks the live API, web apps and bundled code.
 
 Live web apps:
 - Student: `https://uniqalbi-student-dev.web.app`
@@ -82,6 +84,17 @@ flutter run --dart-define=API_BASE_URL=https://uniqalbi-api.uniqalbi.workers.dev
 
 Staging/prod via separate Firebase projects + Cloudflare environments (to be provisioned).
 
+### CI secrets/variables
+
+GitHub Actions expects these repository secrets/variables:
+- Secrets: `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `FIREBASE_TOKEN`
+- Variables: `API_BASE_URL`, `FIREBASE_PROJECT_ID`, optional `WRANGLER_ENV`
+  (leave empty to deploy the default Worker environment).
+
+The CI workflow runs backend typecheck/tests, Firestore emulator rule tests,
+all Flutter analyze/test jobs, then deploys the Worker and the three Firebase
+Hosting targets on `main`.
+
 ## Documentation
 
 - `docs/system_architecture.md`
@@ -92,6 +105,7 @@ Staging/prod via separate Firebase projects + Cloudflare environments (to be pro
 - `docs/project_folder_structure.md`
 - `docs/ui_design_system.md`
 - `docs/implementation_checklist.md`
+- `docs/platform_contracts_v2.md` — authoritative cross-app Firestore/API contract
 
 ## Notes
 

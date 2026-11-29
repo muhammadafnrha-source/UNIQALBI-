@@ -16,6 +16,29 @@ export function r2Bucket(env: Env, name: R2BucketName): R2Bucket {
   return BUCKET_MAP[name](env);
 }
 
+/**
+ * Deterministic public URL for an object in a publicly readable bucket.
+ * Private/ephemeral objects must use `presignGet` instead.
+ * With no configured CDN base the Worker's own /media route serves the object,
+ * so the returned URL is stable and does not depend on signature expiry.
+ */
+export function publicObjectUrl(
+  env: Env,
+  bucket: R2BucketName,
+  key: string,
+  requestUrl?: string,
+): string | null {
+  if (bucket !== "public" && bucket !== "community") return null;
+  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const configured = bucket === "public"
+    ? env.PUBLIC_ASSETS_BASE_URL
+    : env.COMMUNITY_MEDIA_BASE_URL;
+  const base = configured?.trim().replace(/\/+$/, "");
+  if (base) return `${base}/${encodedKey}`;
+  if (!requestUrl) return null;
+  return `${new URL(requestUrl).origin}/media/${bucket}/${encodedKey}`;
+}
+
 function s3Client(env: Env): S3Client {
   return new S3Client({
     region: "auto",

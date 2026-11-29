@@ -1,6 +1,7 @@
 // apps/student_app/lib/services/uniqsnap_service.dart
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uniqalbi_api_client/api_client.dart';
 import 'api_client_provider.dart';
@@ -125,5 +126,13 @@ class UniqSnapService {
 
   Future<void> reportSnap(String id, String reason) async {
     await _client.post('/api/uniqsnap/$id/report', data: {'reason': reason});
+  }
+
+  /// Signed media URLs must not outlive a one-time view. Evict the decoded
+  /// image immediately after the session ends so a later rebuild cannot show
+  /// the snap from memory.
+  void evictViewedMedia(String url) {
+    if (url.isEmpty) return;
+    imageCache.evict(NetworkImage(url));
   }
 }

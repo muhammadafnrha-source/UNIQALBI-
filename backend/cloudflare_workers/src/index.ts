@@ -21,17 +21,31 @@ import { jobRoutes } from "./routes/jobs";
 import { communityRoutes } from "./routes/community";
 import { uniqsnapRoutes } from "./routes/uniqsnap";
 import { storageRoutes } from "./routes/storage";
+import { mediaRoutes } from "./routes/media";
 import { paymentRoutes } from "./routes/payments";
 import { notificationRoutes } from "./routes/notifications";
 import { supportRoutes } from "./routes/support";
 import { adminRoutes } from "./routes/admin";
 import { comingSoonRoutes } from "./routes/comingSoon";
+import { adminProviderRoutes } from "./routes/adminProviders";
+import { adminBannerRoutes, adminAnnouncementRoutes } from "./routes/adminContent";
+import { adminListingRoutes } from "./routes/adminListings";
+import { adminRoleRoutes } from "./routes/adminRoles";
+import { adminSeedRoutes } from "./routes/adminSeed";
+import {
+  adminModerationRoutes,
+  adminUniqSnapActionRoutes,
+} from "./routes/adminModeration";
+import { providerRoutes } from "./routes/providerListings";
+import { resolveCorsOrigin } from "./security/cors";
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 app.use("*", logger());
 app.use("*", cors({
-  origin: (origin) => origin ?? "*",
+  // Only known Firebase Hosting / localhost / explicitly configured origins.
+  // Arbitrary origins are never reflected alongside credentials.
+  origin: (origin, c) => resolveCorsOrigin(origin, (c.env as Env)),
   allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowHeaders: ["Authorization", "Content-Type", "Idempotency-Key", "X-Firebase-AppCheck"],
   credentials: true,
@@ -53,6 +67,7 @@ app.onError((err, c) => {
 app.notFound((c) => c.json({ error: { code: "NOT_FOUND", message: "Route not found" } }, 404));
 
 // Public routes
+app.route("/media", mediaRoutes);
 app.route("/health", healthRoutes);
 app.route("/universities", universityRoutes); // GET public
 app.route("/services", serviceRoutes);
@@ -76,6 +91,7 @@ authed.route("/storage", storageRoutes);
 authed.route("/payments", paymentRoutes);
 authed.route("/notifications", notificationRoutes);
 authed.route("/support", supportRoutes);
+authed.route("/provider", providerRoutes);
 
 app.route("/api", authed);
 
@@ -83,6 +99,16 @@ app.route("/api", authed);
 const admin = new Hono<{ Bindings: Env; Variables: Variables }>();
 admin.use("*", authMiddleware);
 admin.use("*", rateLimit({ windowSec: 60, max: 60, keyPrefix: "admin" }));
+admin.route("/providers", adminProviderRoutes);
+admin.route("/banners", adminBannerRoutes);
+admin.route("/announcements", adminAnnouncementRoutes);
+admin.route("/listings", adminListingRoutes);
+admin.route("/roles", adminRoleRoutes);
+admin.route("/seed", adminSeedRoutes);
+admin.route("/moderation", adminModerationRoutes);
+// Specific UniqSnap actions must be registered before the legacy admin router
+// (which also owns /uniqsnap/usage and retry-deletion).
+admin.route("/uniqsnap", adminUniqSnapActionRoutes);
 admin.route("/", adminRoutes);
 app.route("/admin", admin);
 

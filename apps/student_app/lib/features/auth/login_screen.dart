@@ -60,7 +60,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     setState(() => _loading = true);
     try {
       await ref.read(authServiceProvider).signInEmail(_email.text.trim(), _password.text);
-      if (mounted) context.go('/home');
+      // Let the splash resolve the live user document and university selection.
+      if (mounted) context.go('/splash');
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     } finally {
@@ -71,7 +72,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _googleSignIn() async {
     try {
       await ref.read(authServiceProvider).signInGoogle();
-      if (mounted) context.go('/home');
+      if (mounted) context.go('/splash');
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }

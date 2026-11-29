@@ -65,6 +65,18 @@ final currentUserDocProvider =
   return FirebaseFirestore.instance.collection('users').doc(uid).snapshots();
 });
 
+/// Display name for the greeting. The live user document wins; the Auth profile
+/// is a fallback for accounts whose Firestore document has not been created yet.
+final currentDisplayNameProvider = Provider<String?>((ref) {
+  final docName = ref.watch(currentUserDocProvider).value?.data()?['displayName'] as String?;
+  if (docName != null && docName.trim().isNotEmpty) return docName;
+  try {
+    return FirebaseAuth.instance.currentUser?.displayName;
+  } catch (_) {
+    return null;
+  }
+});
+
 /// The university the student selected, resolved from the live catalog.
 final selectedUniversityProvider = Provider<AsyncValue<University?>>((ref) {
   final user = ref.watch(currentUserDocProvider);

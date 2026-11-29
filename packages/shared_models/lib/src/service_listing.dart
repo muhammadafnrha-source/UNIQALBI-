@@ -39,6 +39,9 @@ class ServiceListing {
 
   String get name => title;
 
+  bool get isApprovedAndAvailable =>
+      approvalStatus == 'approved' && available && status == 'active';
+
   factory ServiceListing.fromJson(Map<String, dynamic> json) => ServiceListing(
         id: (json['id'] ?? json['documentId'] ?? '') as String,
         serviceKey: (json['serviceKey'] ?? '') as String,

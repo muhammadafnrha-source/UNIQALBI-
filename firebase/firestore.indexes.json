@@ -41,6 +41,10 @@
     ]},
     { "collectionGroup": "notifications", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "userId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "notifications", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "userId", "order": "ASCENDING" },
       { "fieldPath": "read", "order": "ASCENDING" },
       { "fieldPath": "createdAt", "order": "DESCENDING" }
     ]},
@@ -60,6 +64,63 @@
     ]},
     { "collectionGroup": "job_applications", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "studentId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "service_listings", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "serviceKey", "order": "ASCENDING" },
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "approvalStatus", "order": "ASCENDING" },
+      { "fieldPath": "available", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "service_listings", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "approvalStatus", "order": "ASCENDING" },
+      { "fieldPath": "available", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "service_listings", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "providerId", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "service_listings", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "serviceKey", "order": "ASCENDING" },
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "categoryId", "order": "ASCENDING" },
+      { "fieldPath": "approvalStatus", "order": "ASCENDING" },
+      { "fieldPath": "available", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "provider_profiles", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "approved", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "banners", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "order", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "announcements", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "publishedAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "community_comments", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "postId", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "community_reactions", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "postId", "order": "ASCENDING" },
+      { "fieldPath": "userId", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "users", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "displayName", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "users", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "role", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "audit_logs", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "action", "order": "ASCENDING" },
       { "fieldPath": "createdAt", "order": "DESCENDING" }
     ]}
   ],

@@ -4,10 +4,30 @@ import { z } from "zod";
 import type { Env, Variables } from "../types";
 import { Errors } from "../types";
 import { r2Bucket, presignPut, presignGet, deleteObject } from "../security/r2";
-import { createDeletionJob } from "../services/firestore";
+import { createDeletionJob, privilegedFetch } from "../services/firestore";
 
 export const uniqsnapRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 const FS = (env: Env) => `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
+/** UniqSnap is campus-only: both parties must be active students at the same university. */
+async function assertSameUniversity(env: Env, senderId: string, recipientId: string) {
+  if (senderId === recipientId) throw Errors.validation("Cannot send a snap to yourself");
+  const [senderRes, recipientRes] = await Promise.all([
+    privilegedFetch(env, `users/${encodeURIComponent(senderId)}`),
+    privilegedFetch(env, `users/${encodeURIComponent(recipientId)}`),
+  ]);
+  if (!senderRes.ok || !recipientRes.ok) throw Errors.validation("Recipient not found");
+  const sender = (await senderRes.json()) as any;
+  const recipient = (await recipientRes.json()) as any;
+  const senderUniversity = sender.fields?.universityId?.stringValue;
+  const recipientUniversity = recipient.fields?.universityId?.stringValue;
+  if (!senderUniversity || !recipientUniversity || senderUniversity !== recipientUniversity) {
+    throw Errors.forbidden("Recipient must belong to your university");
+  }
+  if (recipient.fields?.status?.stringValue === "suspended") {
+    throw Errors.forbidden("Recipient is not active");
+  }
+}
 
 const LIMITS = {
   photoMaxBytes: 5 * 1024 * 1024,
@@ -43,6 +63,7 @@ uniqsnapRoutes.post("/upload-auth", async (c) => {
     ? ["image/jpeg", "image/png", "image/webp"]
     : ["video/mp4", "video/webm"];
   if (!allowedMime.includes(d.mimeType)) throw Errors.validation("Unsupported mime type");
+  await assertSameUniversity(c.env, user.uid, d.recipientId);
 
   // Daily send limit: count snaps already sent today by this user.
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
@@ -94,6 +115,7 @@ uniqsnapRoutes.post("/", async (c) => {
   const parsed = createSnapSchema.safeParse(body);
   if (!parsed.success) throw Errors.validation("Invalid snap", parsed.error.flatten());
   const d = parsed.data;
+  await assertSameUniversity(c.env, user.uid, d.recipientId);
 
   // Verify object exists in R2
   const exists = await r2Bucket(c.env, "ephemeral").head(d.key);

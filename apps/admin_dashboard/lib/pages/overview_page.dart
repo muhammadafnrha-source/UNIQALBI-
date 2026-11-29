@@ -82,6 +82,13 @@ class _OverviewPageState extends ConsumerState<OverviewPage> {
                   );
                 }
                 final s = snap.data ?? {};
+                if (s.values.every((value) => value == 0)) {
+                  return const EmptyState(
+                    title: 'No platform activity yet',
+                    subtitle: 'Universities, users and orders will appear here once data is available.',
+                    icon: Icons.insights_outlined,
+                  );
+                }
                 final stats = [
                   ('Universities', '${s['universities'] ?? 0}', Icons.school),
                   ('Users', '${s['users'] ?? 0}', Icons.people),
