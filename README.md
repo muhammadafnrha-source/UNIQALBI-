@@ -56,7 +56,17 @@ flutter build web --release \
 `scripts/deploy_all.ps1` rebuilds all three web apps, the Student APK, copies
 each `build/web` into the matching Firebase Hosting target, deploys Worker,
 rules/indexes and hosting, and supports `-Skip*` switches for partial runs.
-`scripts/verify_live.mjs` checks the live API, web apps and bundled code.
+It uses the project-local `wrangler` (the `npx` copy is missing the Windows
+`workerd` binary on some machines) and releases each Firebase Hosting target
+separately with retries, because a failed upload in a multi-target deploy can
+leave other targets unreleased and silently serving stale bundles.
+
+Verification scripts (all green against the live dev deployment):
+```bash
+node scripts/verify_live.mjs       # API health, catalogs, live web bundles
+node scripts/smoke_admin.mjs       # 10 audited admin endpoints (super-admin token)
+node scripts/verify_realtime.mjs   # Admin -> Firestore -> Student snapshot proof
+```
 
 Live web apps:
 - Student: `https://uniqalbi-student-dev.web.app`
@@ -107,11 +117,42 @@ Hosting targets on `main`.
 - `docs/implementation_checklist.md`
 - `docs/platform_contracts_v2.md` — authoritative cross-app Firestore/API contract
 
+## Verification (final v2 pass)
+
+Local matrix — all green:
+- `npx tsc --noEmit` clean; backend vitest 55 tests / 11 files pass.
+- Firestore emulator rules: 45 checks pass; rules compile with no warnings.
+- `flutter analyze` clean and `flutter test` pass in all four Dart packages
+  (shared_models 3, student 48, admin 28, provider 27).
+- `flutter build web --release` for all three apps; Student release APK built at
+  `apps/student_app/build/app/outputs/flutter-apk/app-release.apk` (64.1 MB).
+
+Live (`uniqalbi-dev`) — all green:
+- Worker deployed (`uniqalbi-api`, version `7ffe7ae8-…`), `/health` 200.
+- `verify_live.mjs` 9/9, `smoke_admin.mjs` 10/10, `verify_realtime.mjs` 7/7.
+- Live catalogs seeded idempotently: 9 service categories, the 5 exact food
+  categories (no “All”), and the welcome announcement.
+- Admin → Student realtime proof: a banner created via `POST /admin/banners`
+  was immediately readable by a public unauthenticated Firestore read, and an
+  approved listing immediately matched the exact Student snapshot query
+  (`serviceKey`, `universityId`, `approvalStatus`, `available`) using its
+  deployed composite index. Test documents were removed afterwards.
+
 ## Notes
 
 - Kalbi AI and Drone Delivery are Coming Soon only.
 - UniqSnap media is deleted after view/expiry from R2.
-- University catalog is realtime: Admin Dashboard writes go through audited Worker endpoints to Firestore (`universities`), and the Student App listens with Firestore `snapshots()`, so newly added universities appear immediately without restart or cache TTL. Verified live: an admin-created university appeared in the public student catalog immediately and disappeared after deletion.
+- Every Admin-managed surface (universities, banners, announcements, service
+  categories, listings, community, notifications, roles, settings) is written
+  through audited Worker endpoints to Firestore and consumed by Student
+  `snapshots()` listeners — no polling, cache TTL or restart. Verified live.
 - Admin Dashboard is fully wired to audited Worker CRUD APIs with role-aware navigation, loading/error/empty states, confirmations, exports, and notification history.
+- Provider accounts are created by Admin with credentials and assigned service
+  categories; sign-in and every listing write are constrained to those
+  categories and the provider's university.
 - No Firebase Cloud Storage/Functions; all media via R2, custom logic via Workers.
 - Payment gateway integration requires merchant approval (documented).
+- Remaining blockers need external input: real devices (FCM/camera/performance),
+  browser automation for authenticated UI flows, payment credentials, custom
+  domains, staging/prod projects, Android signing + Google fingerprints, and
+  Apple assets/APNs. See `docs/implementation_checklist.md`.

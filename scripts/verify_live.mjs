@@ -33,10 +33,17 @@ async function main() {
   for (const [name, url] of Object.entries(WEB)) {
     const res = await fetch(url);
     const html = await res.text();
-    check(res.status === 200 && html.includes("main.dart.js"), `${name} web app`, `status ${res.status}`);
+    // Flutter 3.24+ emits flutter_bootstrap.js; older builds used main.dart.js
+    // directly. Accept either so this checks the deployment, not the toolchain.
+    check(
+      res.status === 200 &&
+        (html.includes("flutter_bootstrap.js") || html.includes("main.dart.js")),
+      `${name} web app`,
+      `status ${res.status}`,
+    );
     const jsRes = await fetch(new URL("main.dart.js", `${url}/`));
     const js = await jsRes.text();
-    const expected = name === "student" ? "service_categories" : name === "admin" ? "banners" : "serviceCategoryKeys";
+    const expected = name === "student" ? "food_categories" : name === "admin" ? "banners" : "serviceCategoryKeys";
     check(jsRes.status === 200 && js.includes(expected), `${name} bundle contains latest code`, `expected "${expected}"`);
   }
 }

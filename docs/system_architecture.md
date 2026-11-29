@@ -53,7 +53,7 @@ Shared code lives in `packages/*`.
 ## 4. Backend Layer
 
 ### Firebase
-- **Auth**: email/password, Google, Apple; email verification; password reset; custom claims for roles (set via Admin SDK in Workers is not possible directly — roles stored in Firestore `users` + `roles` collections and enforced by Workers + Security Rules).
+- **Auth**: email/password, Google, Apple; email verification; password reset. Roles are authoritative in Firestore `users/{uid}.role` and mirrored into JWT custom claims; the Worker sets/refreshs claims through `firebase-admin/auth` using the service account, and both Admin and Provider gates re-read Firestore on auth/token changes.
 - **Firestore**: primary structured data store. Multi-tenant by `universityId`.
 - **FCM**: push notifications.
 - **App Check**: attestation for clients.
@@ -63,6 +63,29 @@ Shared code lives in `packages/*`.
 - Admin Dashboard creates/updates/deletes universities through audited Worker endpoints (`/admin/universities`), which write canonical documents to Firestore `universities/{id}` with stable `id`, `slug`, `status`, and `emailDomains`.
 - Student App subscribes to `FirebaseFirestore.instance.collection('universities').snapshots()` via `universitiesStreamProvider`. Firestore pushes document changes to every open app immediately, so a university added by an admin appears without polling, restart, or offline-cache expiry.
 - University selection is persisted through validated Worker `PATCH /api/me` (server checks the university exists and is active), and the selected university is resolved from live Firestore streams.
+
+### Full Admin → Student realtime sync (v2)
+Every admin-managed surface uses the same pattern: the Admin Dashboard performs
+an audited mutation through a privileged Worker endpoint; the Worker validates
+role/university and writes canonical Firestore documents with the service
+account; every Student/Provider client listens with `snapshots()` on those
+collections. There is **no polling, cache TTL, restart or manual refresh**.
+
+| Admin action | Worker endpoint | Firestore document | Student listener |
+| --- | --- | --- | --- |
+| Create university | `POST /admin/universities` | `universities/{id}` | `universitiesStreamProvider` |
+| Create banner | `POST /admin/banners` | `banners/{id}` | `activeBannersStreamProvider` |
+| Publish announcement | `POST /admin/announcements` | `announcements/{id}` | `publishedAnnouncementsStreamProvider` |
+| Manage service catalog | `POST/PATCH /admin/services` | `service_categories/{id}` | `serviceCategoriesStreamProvider` |
+| Manage meal categories | `POST /admin/seed` / admin config | `food_categories/{id}` | `foodCategoriesStreamProvider` |
+| Approve provider listing | `PATCH /admin/listings` | `service_listings/{id}` | `serviceListingsStreamProvider` |
+| Post/comment/react/report | `/api/community/*` | `community_posts`, `community_comments`, `community_reactions` | same-university streams |
+| Send notification | `/admin/notifications/send` | per-user `notifications/{id}` | `ownNotificationsStreamProvider` |
+
+This path was verified live end-to-end: a banner created through
+`/admin/banners` was immediately readable by an unauthenticated public
+Firestore read, and an approved listing immediately matched the exact four-filter
+Student snapshot query with its deployed composite index.
 
 ### Cloudflare Workers (Hono, TypeScript)
 Responsibilities:

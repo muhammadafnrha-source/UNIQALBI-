@@ -13,9 +13,10 @@
 
 Roles: Super Admin, Platform Admin, University Admin, Operations Manager, Finance Manager, Food Vendor, Transportation Provider, Driver, Accommodation Provider, Healthcare Provider, Employer, Delivery Rider, Collection Point Manager, Content Moderator, Customer Support Agent, Student.
 
-- Roles stored in Firestore `roles` + `user_roles`. Permissions are granular (view/create/edit/approve/reject/suspend/archive/delete/export/finance/moderation/config/user-mgmt/university-mgmt).
-- Super Admin can create custom permission groups.
-- Privileged roles cannot be self-assigned; assignment requires an authorized admin via Workers.
+- Roles are stored on `users/{uid}.role` and mirrored into Firebase custom claims; granular permissions live in `roles`/`permissions`. Exact role strings are in `docs/platform_contracts_v2.md`.
+- Provider accounts are created only by an Admin through `POST /admin/providers` with a temporary password. Sign-in requires role `provider` in claims **and** Firestore, matching university, and `provider_profiles/{uid}.status='active'` + `approved=true`. Assigned `serviceCategoryKeys` constrain every listing write.
+- Super Admin alone may assign privileged roles; all role changes go through `PATCH /admin/roles` and update claims.
+- Privileged roles cannot be self-assigned; Firestore rules block client writes to role/status/approval fields.
 - Enforcement is **server-side** (Workers + Security Rules). Frontend hiding buttons is UX only.
 
 ## 3. Multi-Tenant Isolation
@@ -61,6 +62,15 @@ Never trust client for:
 - Private docs (verification, receipts) via short-lived signed URLs.
 - UniqSnap media: private, `Cache-Control: no-store`, no public URL, short-lived viewing session URL, deleted after view/expiry.
 - No Base64 in Firestore.
+
+## 7a. v2 Hardening (verified in `uniqalbi-dev`)
+- CORS is an allowlist of Firebase Hosting origins, localhost and optional `ALLOWED_ORIGINS`; arbitrary origins are never reflected with credentials.
+- All admin/provider mutations are audited and written by the Worker service account; clients cannot write `service_listings`, banners, announcements, provider profiles, roles, config or audit logs.
+- Student reads are constrained by Firestore rules: approved+available listings, active banners, published announcements, same-university community content, owner-only notifications/UniqSnap/profiles.
+- Upload keys are strictly validated server-side against the authenticated uid/university (`banners/{uid}/…`, `products/{uid}/…`, `profiles/{uid}/…`, `community/{universityId}/{uid}/…`, `uniqsnap/{uid}/…`); MIME/size checks apply and presigned PUTs are sent without Firebase auth headers.
+- Public URLs are deterministic (`PUBLIC_ASSETS_BASE_URL` when configured, otherwise the Worker `/media` route); private and ephemeral buckets never get public URLs.
+- UniqSnap recipient search and send validate that both users share a university.
+- Role escalation, cross-tenant reads/writes, self-approval and privileged-field edits are covered by 45 emulator rule checks.
 
 ## 8. UniqSnap Privacy & Deletion
 

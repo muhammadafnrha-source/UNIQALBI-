@@ -324,6 +324,62 @@ Composite indexes (see firebase/firestore.indexes.json) for common queries:
 - job_listings: (universityId, status, createdAt desc)
 - accommodation_listings: (universityId, status, priceMinor asc)
 
+## v2 Platform Collections (source of truth)
+
+### food_categories
+```
+{ id, key: "breakfast"|"lunch"|"evening_snacks"|"dinner"|"others",
+  name, order, status: "active"|"inactive", createdAt, updatedAt }
+```
+Exactly five seeded categories; there is deliberately no `All` category. Public read, admin/Worker write.
+
+### service_listings
+```
+{ id, serviceKey, providerId, vendorId, universityId, categoryId,
+  title, description, imageUrl, priceMinor, currency, available,
+  approvalStatus: "pending"|"approved"|"rejected"|"disabled"|"removed",
+  status, createdBy, updatedBy, createdAt, updatedAt }
+```
+Unified listing collection for every service category. Student visibility gate:
+`approvalStatus == approved`, `available == true`, university match. Public read
+only in that state; all writes go through the Worker. Provider edits reset
+moderation to `pending`; delete is soft (`removed`).
+
+### banners / announcements
+```
+banners:       { id, title, subtitle, imageUrl, actionRoute,
+                 universityIds[], status: "active"|"inactive", order, createdAt, updatedAt }
+announcements: { id, title, body, universityIds[], status: "draft"|"published",
+                 publishedAt, expiresAt, priority, createdAt, updatedAt }
+```
+`universityIds = []` means global. Public read only when active/published;
+Worker-only writes.
+
+### provider_profiles
+```
+{ uid, email, displayName, phone, universityId,
+  serviceCategoryKeys[], serviceCategoryIds[], status: "pending"|"active"|"disabled",
+  approved, createdBy, createdAt, updatedAt }
+```
+Provider sign-in requires role `provider` in claims **and** `users/{uid}`,
+matching university, and an active + approved profile. Owner/admin read,
+Worker-only writes.
+
+### notification_preferences
+```
+{ userId, channels{}, topics[], updatedAt }
+```
+Owner read, Worker-only write. Broadcast notifications are materialized as
+per-user `notifications` docs with `userId`, `type`, `route`, `targetId`.
+
+### Realtime composite indexes (deployed)
+- `service_listings`: (`serviceKey`, `universityId`, `approvalStatus`, `available`, `createdAt desc`)
+- `service_listings`: (`universityId`, `approvalStatus`, `available`)
+- `service_listings`: (`serviceKey`, `universityId`, `categoryId`, `approvalStatus`, `available`)
+- `provider_profiles`: (`universityId`, `status`, `approved`)
+- `banners`: (`status`, `order`); `announcements`: (`status`, `publishedAt desc`)
+- `notifications`: (`userId`, `createdAt desc`)
+
 ## Security Rules Principles
 
 - Default deny.

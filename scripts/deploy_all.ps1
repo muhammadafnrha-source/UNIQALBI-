@@ -17,9 +17,19 @@ if (-not (Test-Path $flutterCmd)) { throw "Flutter executable not found at $flut
 
 function Invoke-Step([string]$name, [scriptblock]$action) {
   Write-Host "`n== $name ==" -ForegroundColor Cyan
-  & $action
-  if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) {
-    throw "$name failed with exit code $LASTEXITCODE"
+  # Native tools (flutter, wrangler, firebase) legitimately write warnings to
+  # stderr. Do not let PowerShell's Stop preference turn those into exceptions;
+  # rely on the native exit code instead.
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $action 2>&1 | ForEach-Object { Write-Host $_ }
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previous
+  }
+  if ($code -ne 0 -and $null -ne $code) {
+    throw "$name failed with exit code $code"
   }
 }
 
@@ -74,10 +84,24 @@ if (-not $SkipApk) {
 }
 
 if (-not $SkipHosting) {
-  Invoke-Step 'Deploy Firebase Hosting targets' {
-    $env:FIREBASE_HOSTING_UPLOAD_CONCURRENCY = '1'
-    Set-Location (Join-Path $root 'firebase')
-    npx --yes firebase-tools@13.35.1 deploy --only hosting:student,hosting:admin,hosting:provider --project $FirebaseProject --non-interactive
+  Set-Location (Join-Path $root 'firebase')
+  $env:FIREBASE_HOSTING_UPLOAD_CONCURRENCY = '1'
+  # Release each target separately: a failed upload in a multi-target deploy can
+  # leave successfully uploaded targets unreleased, silently serving stale code.
+  foreach ($target in @('student', 'admin', 'provider')) {
+    $released = $false
+    for ($attempt = 1; $attempt -le 3 -and -not $released; $attempt++) {
+      Write-Host "`n== Deploy hosting:$target (attempt $attempt) ==" -ForegroundColor Cyan
+      $previous = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        npx --yes firebase-tools@13.35.1 deploy --only "hosting:$target" --project $FirebaseProject --non-interactive 2>&1 | ForEach-Object { Write-Host $_ }
+        $released = ($LASTEXITCODE -eq 0)
+      } finally {
+        $ErrorActionPreference = $previous
+      }
+    }
+    if (-not $released) { throw "hosting:$target failed after 3 attempts" }
   }
 }
 

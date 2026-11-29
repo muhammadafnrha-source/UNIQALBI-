@@ -16,7 +16,6 @@ service cloud.firestore {
     function isPrivileged() { return isSuper() || isPlatform(); }
     function sameUniversity(res) { return universityId() != null && res.data.universityId == universityId(); }
     function isSameUniversityValue(value) { return universityId() != null && value == universityId(); }
-    function hasOnlyChanged(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
     function hasChanged(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasAny(fields); }
     // Only super admins may change roles; platform/university admins can edit
     // other profile fields but must not escalate privileges.
