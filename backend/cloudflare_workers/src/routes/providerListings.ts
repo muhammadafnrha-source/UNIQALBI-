@@ -242,8 +242,10 @@ providerRoutes.post("/listings", async (c) => {
     universityId,
     providerId: p.uid,
     vendorId: p.uid,
-    approvalStatus: "pending",
-    status: "pending",
+    // Provider listings are published immediately so the Student Food stream
+    // receives them without an admin moderation round-trip.
+    approvalStatus: "approved",
+    status: "active",
     createdBy: user.uid,
     createdAt: now,
     updatedBy: user.uid,
@@ -266,7 +268,10 @@ async function updateListing(c: any, id: string, body: unknown) {
   }
   const parsed = patchSchema.safeParse(body);
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
-  const patch = parsed.data;
+  const patch = { ...parsed.data };
+  // `available` defaults to true for creates; a content-only patch must never
+  // turn an unavailable listing back on.
+  if (!body || typeof body !== "object" || !("available" in body)) delete patch.available;
   const serviceKey = String(patch.serviceKey ?? doc.serviceKey ?? "");
   const categoryId = patch.categoryId === undefined ? String(doc.categoryId ?? "") : patch.categoryId;
   providerUniversity(c, p);
@@ -285,8 +290,10 @@ async function updateListing(c: any, id: string, body: unknown) {
   const values: Record<string, unknown> = {
     ...patch,
     ...pricing,
-    approvalStatus: "pending",
-    status: "pending",
+    // Provider listings are published immediately so the Student Food stream
+    // receives them without an admin moderation round-trip.
+    approvalStatus: "approved",
+    status: "active",
     updatedBy: user.uid,
     updatedAt: now,
   };

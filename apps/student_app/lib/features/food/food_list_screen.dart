@@ -75,9 +75,15 @@ class _FoodListScreenState extends ConsumerState<FoodListScreen> {
   Widget build(BuildContext context) {
     final universityId = ref.watch(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
     final categories = ref.watch(foodCategoriesStreamProvider);
-    final selectedId = _categoryId;
+    final categoryItems = categories.value ?? const <FoodCategory>[];
+    // Use the first active category until the user picks one. Deriving it here
+    // keeps the food stream subscribed from the first frame: no post-frame
+    // setState, empty query, or manual refresh is needed for new listings.
+    final selectedId = categoryItems.any((category) => category.id == _categoryId)
+        ? _categoryId
+        : (categoryItems.isEmpty ? null : categoryItems.first.id);
     final listings = ref.watch(serviceListingsStreamProvider((
-      serviceKey: selectedId == null ? '' : 'food',
+      serviceKey: 'food',
       universityId: universityId,
     )));
 
@@ -101,13 +107,6 @@ class _FoodListScreenState extends ConsumerState<FoodListScreen> {
                   child: Text('No meal categories are configured yet.'),
                 );
               }
-              final current = items.any((c) => c.id == selectedId) ? selectedId : items.first.id;
-              if (current != selectedId) {
-                // Schedule the initial selection instead of mutating during build.
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) setState(() => _categoryId = current);
-                });
-              }
               return SizedBox(
                 height: 56,
                 child: ListView.separated(
@@ -119,7 +118,7 @@ class _FoodListScreenState extends ConsumerState<FoodListScreen> {
                     final category = items[index];
                     return ChoiceChip(
                       label: Text(category.name),
-                      selected: category.id == current,
+                      selected: category.id == selectedId,
                       onSelected: (_) => setState(() => _categoryId = category.id),
                     );
                   },
@@ -142,11 +141,11 @@ class _FoodListScreenState extends ConsumerState<FoodListScreen> {
                           serviceListingsStreamProvider((serviceKey: 'food', universityId: universityId))),
                     ),
                     data: (all) {
-                      final currentId = _categoryId ?? '';
-                      final category = categories.value?.where((c) => c.id == currentId).toList();
+                      final currentId = selectedId ?? '';
+                      final category = categoryItems.where((c) => c.id == currentId).toList();
                       final keys = <String>{
                         currentId,
-                        if (category != null && category.isNotEmpty) foodCategoryIdFor(category.first.key),
+                        if (category.isNotEmpty) foodCategoryIdFor(category.first.key),
                       };
                       final visible = all.where((listing) => keys.contains(listing.categoryId)).toList();
                       if (visible.isEmpty) {

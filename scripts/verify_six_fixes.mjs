@@ -326,10 +326,11 @@ async function verifyProvider(adminToken) {
   );
 
   if (listing?.id) {
-    const removed = await api("/api/provider/listings", token, {
-      method: "PATCH",
-      body: JSON.stringify({ id: listing.id }),
-    });
+    const removed = await api(
+      `/api/provider/listings?id=${encodeURIComponent(listing.id)}`,
+      token,
+      { method: "DELETE" },
+    );
     check(removed.status === 200, "Test provider listing removed", `status ${removed.status}`);
   }
 }

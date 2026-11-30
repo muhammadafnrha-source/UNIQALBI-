@@ -94,7 +94,11 @@ final serviceListingDocProvider = StreamProvider.family<ServiceListing?, String>
   return FirebaseFirestore.instance.collection('service_listings').doc(id).snapshots().map((doc) {
     if (!doc.exists) return null;
     final listing = ServiceListing.fromJson(snapshotData(doc));
-    return listing.approvalStatus == 'approved' && listing.available ? listing : null;
+    return listing.approvalStatus == 'approved' &&
+            listing.available &&
+            listing.status != 'removed'
+        ? listing
+        : null;
   });
 });
 

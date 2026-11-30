@@ -141,9 +141,51 @@ describe("provider dashboard API shapes", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
     expect(body.data).toMatchObject({
-      id: "l1", title: "New title", approvalStatus: "pending", status: "pending",
+      id: "l1", title: "New title", approvalStatus: "approved", status: "active",
     });
     expect((patchDocument as any).mock.calls[0][1]).toBe("service_listings/l1");
+  });
+
+  it("keeps an unavailable listing hidden when a content patch omits available", async () => {
+    (getDocument as any).mockResolvedValue({ ...existing, available: false });
+    const res = await app.request(
+      "/provider/listings/l1",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Renamed but hidden" }),
+      },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.data).toMatchObject({
+      title: "Renamed but hidden",
+      available: false,
+      approvalStatus: "approved",
+      status: "active",
+    });
+    expect((patchDocument as any).mock.calls[0][2]).not.toHaveProperty("available");
+  });
+
+  it("publishes an explicit availability change immediately", async () => {
+    (getDocument as any).mockResolvedValue({ ...existing, available: false });
+    const res = await app.request(
+      "/provider/listings/l1",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ available: true }),
+      },
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).data).toMatchObject({
+      available: true,
+      approvalStatus: "approved",
+      status: "active",
+    });
+    expect((patchDocument as any).mock.calls[0][2]).toMatchObject({ available: true });
   });
 
   it("deletes a listing via ?id=", async () => {
@@ -177,8 +219,8 @@ describe("provider dashboard API shapes", () => {
       originalPriceMinor: 850,
       offerPriceMinor: 700,
       priceMinor: 700,
-      approvalStatus: "pending",
-      status: "pending",
+      approvalStatus: "approved",
+      status: "active",
       categoryId: "breakfast",
       ingredients: ["rice", "egg"],
       stock: 20,
