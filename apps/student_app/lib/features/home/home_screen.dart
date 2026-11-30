@@ -18,9 +18,11 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProviderStateMixin {
   int _index = 0;
   final PageController _bannerPageController = PageController();
+  late final AnimationController _glowController;
+  late final Animation<double> _glowAnimation;
 
   static const _items = [
     GlassNavItem(Icons.home_rounded, 'Home'),
@@ -31,7 +33,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _glowController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    );
+    _glowAnimation = CurvedAnimation(parent: _glowController, curve: Curves.easeInOut);
+    // Inherited widgets (MediaQuery / TickerMode) are only safe in build().
+    _glowController.repeat(reverse: true);
+  }
+
+  static bool _reduceMotion(BuildContext context) =>
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+  @override
   void dispose() {
+    _glowController.dispose();
     _bannerPageController.dispose();
     super.dispose();
   }
@@ -41,6 +59,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final unread = ref.watch(ownNotificationsStreamProvider).value
         ?.where((notification) => !notification.read)
         .length ?? 0;
+    if (_reduceMotion(context) || !TickerMode.of(context)) {
+      if (_glowController.isAnimating) _glowController.stop();
+    } else if (!_glowController.isAnimating) {
+      _glowController.repeat(reverse: true);
+    }
     return AdaptiveScaffold(
       currentIndex: _index,
       onNavTap: (i) {
@@ -62,6 +85,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       navItems: _items,
       appBar: GlassAppBar(
         title: 'UniQalbi',
+        leading: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.primaryOrange.withValues(alpha: 0.65), width: 1.5),
+            ),
+            child: const UniQalbiLogo(size: 26, radius: 10),
+          ),
+        ),
         actions: [
           Stack(
             alignment: Alignment.center,
@@ -304,22 +338,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return LayoutBuilder(
           builder: (context, constraints) {
             final count = constraints.maxWidth >= 900 ? 6 : constraints.maxWidth >= 560 ? 4 : 3;
-            return GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: count,
-                crossAxisSpacing: 8,
-                mainAxisSpacing: 8,
-                childAspectRatio: 0.9,
-              ),
-              itemCount: items.length,
-              itemBuilder: (_, index) {
-                final category = items[index];
-                return ServiceTile(
-                  label: category.name,
-                  icon: serviceIconFor(category.key),
-                  onTap: () => context.go(serviceRouteFor(category.key)),
+            return AnimatedBuilder(
+              animation: _glowAnimation,
+              builder: (context, _) {
+                // Reduced-motion users get a steady orange border instead.
+                final glow = _reduceMotion(context) ? 0.7 : _glowAnimation.value;
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: count,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    childAspectRatio: 0.9,
+                  ),
+                  itemCount: items.length,
+                  itemBuilder: (_, index) {
+                    final category = items[index];
+                    return _GlowingServiceBox(
+                      glow: glow,
+                      child: ServiceTile(
+                        label: category.name,
+                        icon: serviceIconFor(category.key),
+                        onTap: () => context.go(serviceRouteFor(category.key)),
+                      ),
+                    );
+                  },
                 );
               },
             );
@@ -364,6 +408,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ],
         );
       },
+    );
+  }
+}
+
+/// Orange border + soft glow around a service tile. [glow] is driven by a
+/// repeating 1.8s controller in the parent, so all tiles pulse together.
+class _GlowingServiceBox extends StatelessWidget {
+  const _GlowingServiceBox({required this.glow, required this.child});
+
+  final double glow;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: AppColors.primaryOrange.withValues(alpha: 0.35 + 0.65 * glow),
+          width: 1.6,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primaryOrange.withValues(alpha: 0.06 + 0.16 * glow),
+            blurRadius: 8 + 8 * glow,
+            spreadRadius: 0.5,
+          ),
+        ],
+      ),
+      child: child,
     );
   }
 }

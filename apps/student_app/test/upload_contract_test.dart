@@ -121,6 +121,102 @@ void main() {
       expect(put.headers['Content-Type'], 'image/webp');
     });
   });
+
+  group('UniqSnapService university contract', () {
+    test('upload-auth and createSnap never send a recipientId', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{
+          'snapId': 'snap-1',
+          'key': 'uniqsnap/uni-1/user-1/snap-1.jpg',
+          'uploadUrl': uploadUrl,
+        },
+      });
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{
+          'id': 'snap-1',
+          'status': 'active',
+          'expiresAt': '2026-12-01T10:00:00.000Z',
+        },
+      });
+      final service = UniqSnapService(client);
+
+      final auth = await service.requestUploadAuth(
+        mediaType: 'photo',
+        sizeBytes: 2048,
+        mimeType: 'image/jpeg',
+      );
+      final created = await service.createSnap(
+        snapId: 'snap-1',
+        key: '${auth['key']}',
+        mediaType: 'photo',
+        sizeBytes: 2048,
+      );
+
+      expect(auth['snapId'], 'snap-1');
+      expect(created['status'], 'active');
+      final authBody = adapter.requests.first.data as Map<String, dynamic>;
+      final createBody = adapter.requests.last.data as Map<String, dynamic>;
+      expect(authBody, isNot(containsPair('recipientId', anything)));
+      expect(authBody, containsPair('mediaType', 'photo'));
+      expect(authBody, containsPair('mimeType', 'image/jpeg'));
+      expect(createBody, isNot(containsPair('recipientId', anything)));
+      expect(createBody, containsPair('snapId', 'snap-1'));
+    });
+
+    test('windowStatus and feed call the university endpoints', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{
+          'key': '2026-11-30',
+          'label': 'Study day',
+          'remaining': 3,
+          'limit': 3,
+        },
+      });
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <dynamic>[
+          <String, dynamic>{
+            'id': 'snap-1',
+            'senderId': 'user-2',
+            'mediaType': 'photo',
+            'viewedByMe': false,
+            'isOwn': false,
+          },
+        ],
+      });
+      final service = UniqSnapService(client);
+
+      final status = await service.windowStatus();
+      final feed = await service.feed();
+
+      expect(status['remaining'], 3);
+      expect(feed.single['senderId'], 'user-2');
+      expect(adapter.requests.map((request) => request.path), <String>[
+        '/api/uniqsnap/window-status',
+        '/api/uniqsnap/feed',
+      ]);
+    });
+
+    test('getInbox is a feed alias', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <dynamic>[
+          <String, dynamic>{'id': 'snap-9'},
+        ],
+      });
+      final inbox = await UniqSnapService(client).getInbox();
+
+      expect(inbox.single['id'], 'snap-9');
+      expect(adapter.requests.single.path, '/api/uniqsnap/feed');
+    });
+
+    test('a 409 open maps to the already-viewed exception', () async {
+      adapter.enqueueJson(<String, dynamic>{'error': 'already viewed'}, statusCode: 409);
+
+      expect(
+        UniqSnapService(client).openSnap('snap-1'),
+        throwsA(isA<UniqSnapAlreadyViewedException>()),
+      );
+    });
+  });
 }
 
 class RecordingAdapter implements HttpClientAdapter {

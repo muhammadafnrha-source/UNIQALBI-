@@ -20,7 +20,25 @@ export const ADMIN_ROLES = [
 export const PLATFORM_ROLES = ["super_admin", "platform_admin"] as const;
 export const SUPER_ROLES = ["super_admin"] as const;
 export const PRIVILEGED_ROLES = ["super_admin", "platform_admin", "university_admin"] as const;
-export const ALL_ROLES = [...ADMIN_ROLES, "student", "provider"] as const;
+/**
+ * Orders staff are intentionally NOT part of ADMIN_ROLES: they may only reach
+ * the unified orders endpoints, never the rest of the admin modules.
+ */
+export const ORDERS_ADMIN_ROLES = ["orders_admin"] as const;
+export const ALL_ROLES = [...ADMIN_ROLES, ...ORDERS_ADMIN_ROLES, "student", "provider"] as const;
+
+/** Roles that may see every university's data. */
+export function isPlatformRole(role: string): boolean {
+  return role === "super_admin" || role === "platform_admin";
+}
+
+const INACTIVE_STATUSES = new Set(["suspended", "disabled", "deleted", "inactive"]);
+
+function assertActiveStatus(status?: string | null): void {
+  if (status && INACTIVE_STATUSES.has(status.toLowerCase())) {
+    throw Errors.forbidden("Account is not active");
+  }
+}
 
 type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
 interface Profile {
@@ -130,6 +148,20 @@ export async function authMiddleware(c: AppContext, next: Next) {
     }
   }
   profile ??= { role: "student", universityId: null, permissions: [] };
+
+  // Suspended/disabled accounts must not retain access through a stale token.
+  // Claims are authoritative but older accounts omit `status`, so fall back to
+  // a best-effort read of the caller's own user document.
+  assertActiveStatus(profile.status);
+  if (!profile.status) {
+    let doc: Record<string, any> | null = null;
+    try {
+      doc = await getUserDoc(c.env, decoded.uid);
+    } catch {
+      // The verified claims remain authoritative when the profile is unreadable.
+    }
+    assertActiveStatus(asString(doc?.status));
+  }
 
   const user: AuthedUser = {
     uid: decoded.uid,

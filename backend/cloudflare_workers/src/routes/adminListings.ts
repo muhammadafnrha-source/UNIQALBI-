@@ -23,6 +23,20 @@ import {
   listDocuments,
   patchDocument,
 } from "../services/firestoreDocs";
+import { MAX_PRICE_MINOR, resolvePricing } from "./providerListings";
+
+/** Shared pricing/detail fields; pricing is always derived server-side. */
+const detailFields = {
+  ingredients: z.array(z.unknown()).max(100).optional(),
+  allergens: z.array(z.unknown()).max(100).optional(),
+  variations: z.array(z.unknown()).max(100).optional(),
+  addons: z.array(z.unknown()).max(100).optional(),
+  stock: z.number().int().min(0).optional(),
+  prepTimeMinutes: z.number().int().min(0).max(1440).optional(),
+  mealSchedule: z.union([z.array(z.unknown()).max(30), z.record(z.unknown())]).optional(),
+};
+
+const offerField = z.number().int().min(1).max(MAX_PRICE_MINOR).nullable().optional();
 
 export const adminListingRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 adminListingRoutes.use("*", requireAdminRoles(...ADMIN_ROLES));
@@ -57,7 +71,11 @@ const editSchema = z.object({
   description: z.string().max(5000).optional(),
   imageUrl: z.string().max(1000).optional(),
   categoryId: z.string().min(1).max(128).optional(),
-  priceMinor: z.number().int().min(0).max(100_000_000).optional(),
+  // Legacy clients may still send priceMinor; it is ignored when pricing is present.
+  priceMinor: z.number().int().min(0).max(MAX_PRICE_MINOR).optional(),
+  originalPriceMinor: z.number().int().min(1).max(MAX_PRICE_MINOR).optional(),
+  offerPriceMinor: offerField,
+  ...detailFields,
   currency: z.string().length(3).toUpperCase().optional(),
   available: z.boolean().optional(),
   serviceKey: z.string().min(1).max(64).optional(),
@@ -77,7 +95,10 @@ const createSchema = z.object({
   title: z.string().min(1).max(160),
   description: z.string().max(5000).optional(),
   imageUrl: z.string().max(1000).optional(),
-  priceMinor: z.number().int().min(0).max(100_000_000).optional(),
+  priceMinor: z.number().int().min(0).max(MAX_PRICE_MINOR).optional(),
+  originalPriceMinor: z.number().int().min(1).max(MAX_PRICE_MINOR).optional(),
+  offerPriceMinor: offerField,
+  ...detailFields,
   currency: z.string().length(3).toUpperCase().optional(),
   available: z.boolean().optional(),
   providerId: z.string().max(128).optional(),
@@ -155,6 +176,17 @@ async function updateListing(c: any, id: string, raw: unknown) {
   delete values.action;
   delete values.reason;
   delete values.notes;
+  if (body.originalPriceMinor !== undefined || body.offerPriceMinor !== undefined || body.priceMinor !== undefined) {
+    const pricing = resolvePricing(
+      {
+        originalPriceMinor: body.originalPriceMinor ?? body.priceMinor,
+        offerPriceMinor: body.offerPriceMinor,
+      },
+      doc,
+    );
+    delete values.priceMinor;
+    Object.assign(values, pricing);
+  }
   if (actionValues) {
     values.approvalStatus = body.approvalStatus ?? actionValues.approvalStatus;
     values.status = body.status ?? actionValues.status;
@@ -225,11 +257,16 @@ adminListingRoutes.post("/", async (c) => {
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
   const body = parsed.data;
   assertUniversityScope(c.get("user"), body.universityId ?? undefined);
+  const pricing = resolvePricing({
+    originalPriceMinor: body.originalPriceMinor ?? body.priceMinor,
+    offerPriceMinor: body.offerPriceMinor,
+  });
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const values: Record<string, unknown> = {
     id,
     ...body,
+    ...pricing,
     approvalStatus: "pending",
     status: "pending",
     available: body.available ?? true,

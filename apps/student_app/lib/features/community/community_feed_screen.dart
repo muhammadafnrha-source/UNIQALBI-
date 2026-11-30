@@ -16,6 +16,20 @@ import '../../utils/app_helpers.dart';
 import '../../utils/media_compressor.dart';
 import '../university/university_providers.dart';
 
+/// Display name stored with the post/comment by the Worker. Never fall back to
+/// the author UID: a truncated ID is not a human label.
+String communityAuthorName(Map<String, dynamic> item) {
+  final raw = item['authorDisplayName'];
+  if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+  return 'Student';
+}
+
+/// Optional profile photo stored with the post/comment.
+String? communityAuthorPhotoUrl(Map<String, dynamic> item) {
+  final raw = item['authorPhotoUrl'];
+  return raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+}
+
 class CommunityFeedScreen extends ConsumerStatefulWidget {
   const CommunityFeedScreen({super.key});
 
@@ -121,7 +135,8 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
   Widget _postCard(BuildContext context, Map<String, dynamic> post) {
     final id = '${post['id'] ?? ''}';
     final content = '${post['content'] ?? ''}';
-    final author = '${post['authorId'] ?? ''}';
+    final author = communityAuthorName(post);
+    final photoUrl = communityAuthorPhotoUrl(post);
     final likeCount = post['likeCount'];
     final liked = _liked.contains(id);
     final comments = ref.watch(communityCommentsStreamProvider(id));
@@ -133,8 +148,11 @@ class _CommunityFeedScreenState extends ConsumerState<CommunityFeedScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ListTile(
-            leading: CircleAvatar(child: Text(author.isEmpty ? '?' : author.substring(0, 1).toUpperCase())),
-            title: Text(author.length > 8 ? '${author.substring(0, 8)}…' : (author.isEmpty ? 'Student' : author),
+            leading: CircleAvatar(
+              backgroundImage: photoUrl == null ? null : NetworkImage(photoUrl),
+              child: photoUrl == null ? Text(author.substring(0, 1).toUpperCase()) : null,
+            ),
+            title: Text(author,
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           ),
           Padding(
@@ -449,9 +467,16 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
                     itemBuilder: (_, index) {
                       final comment = items[index];
                       final id = '${comment['id'] ?? ''}';
+                      final author = communityAuthorName(comment);
+                      final photoUrl = communityAuthorPhotoUrl(comment);
                       return ListTile(
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundImage: photoUrl == null ? null : NetworkImage(photoUrl),
+                          child: photoUrl == null ? Text(author.substring(0, 1).toUpperCase()) : null,
+                        ),
                         title: Text('${comment['content'] ?? ''}'),
-                        subtitle: Text('${comment['authorId'] ?? ''}', style: const TextStyle(fontSize: 11)),
+                        subtitle: Text(author, style: const TextStyle(fontSize: 11)),
                         trailing: IconButton(
                           icon: const Icon(Icons.flag_outlined, size: 16),
                           onPressed: () => widget.onReport(id),

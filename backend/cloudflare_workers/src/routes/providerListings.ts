@@ -25,23 +25,82 @@ import {
 export const providerRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 providerRoutes.use("*", requireActiveProvider);
 
+export const MAX_PRICE_MINOR = 100_000_000;
+
 const optionalUrl = z.union([z.string().url().max(1000), z.literal("")]);
+
+/** Repeatable choice/detail structures are opaque JSON to the Worker. */
+const detailList = z.array(z.unknown()).max(100);
+
+const detailFields = {
+  ingredients: detailList.optional(),
+  allergens: detailList.optional(),
+  variations: detailList.optional(),
+  addons: detailList.optional(),
+  stock: z.number().int().min(0).optional(),
+  prepTimeMinutes: z.number().int().min(0).max(1440).optional(),
+  mealSchedule: z.union([detailList, z.record(z.unknown())]).optional(),
+};
+
+const pricingFields = {
+  originalPriceMinor: z.number().int().min(1).max(MAX_PRICE_MINOR),
+  offerPriceMinor: z.number().int().min(1).max(MAX_PRICE_MINOR).nullable().optional(),
+};
 
 const listingSchema = z.object({
   serviceKey: z.string().min(1).max(64),
-  universityId: z.string().min(1).max(128),
+  // universityId is deliberately absent: the Worker derives it from the user.
   categoryId: z.string().max(128).optional(),
   title: z.string().min(1).max(160),
   description: z.string().max(5000).optional(),
   // Empty string is allowed: dashboards clear the image before uploading a new one.
   imageUrl: optionalUrl.optional(),
-  priceMinor: z.number().int().min(0).max(100_000_000),
-  currency: z.string().length(3).toUpperCase(),
   available: z.boolean().default(true),
+  currency: z.string().length(3).toUpperCase(),
+  ...pricingFields,
+  ...detailFields,
 });
 
 const patchSchema = listingSchema.partial();
 const idSchema = z.object({ id: z.string().min(1).max(128) });
+
+interface PricingFallback {
+  originalPriceMinor?: number | null;
+  offerPriceMinor?: number | null;
+  priceMinor?: number | null;
+}
+
+function asMinor(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.trunc(value);
+}
+
+/**
+ * priceMinor is always server-derived from original/offer. A client-supplied
+ * `priceMinor` is stripped by the zod schemas and can never win.
+ */
+export function resolvePricing(
+  input: { originalPriceMinor?: number | undefined; offerPriceMinor?: number | null | undefined },
+  fallback: PricingFallback | null = null,
+): { originalPriceMinor: number; offerPriceMinor: number | null; priceMinor: number } {
+  const original =
+    input.originalPriceMinor ?? asMinor(fallback?.originalPriceMinor) ?? asMinor(fallback?.priceMinor);
+  if (original === null || original <= 0 || original > MAX_PRICE_MINOR) {
+    throw Errors.validation("originalPriceMinor must be between 1 and 100000000");
+  }
+  const offer =
+    input.offerPriceMinor === undefined
+      ? asMinor(fallback?.offerPriceMinor)
+      : input.offerPriceMinor;
+  if (offer !== null && (offer <= 0 || offer > original)) {
+    throw Errors.validation("offerPriceMinor must be greater than 0 and no more than originalPriceMinor");
+  }
+  return {
+    originalPriceMinor: original,
+    offerPriceMinor: offer,
+    priceMinor: offer ?? original,
+  };
+}
 
 function profile(c: any): ProviderProfile {
   const value = c.get("providerProfile") as ProviderProfile | undefined;
@@ -57,7 +116,7 @@ function checkScope(p: ProviderProfile, universityId: string, serviceKey: string
 }
 
 /** Flat listing shape consumed by ServiceListing.fromJson in the dashboards. */
-function listingView(id: string, values: Record<string, any>) {
+export function listingView(id: string, values: Record<string, any>) {
   return {
     id,
     serviceKey: String(values.serviceKey ?? ""),
@@ -68,11 +127,22 @@ function listingView(id: string, values: Record<string, any>) {
     title: String(values.title ?? ""),
     description: String(values.description ?? ""),
     imageUrl: String(values.imageUrl ?? ""),
-    priceMinor: Number(values.priceMinor ?? 0),
+    originalPriceMinor: Number(values.originalPriceMinor ?? values.priceMinor ?? 0),
+    offerPriceMinor: values.offerPriceMinor === null || values.offerPriceMinor === undefined
+      ? null
+      : Number(values.offerPriceMinor),
+    priceMinor: Number(values.priceMinor ?? values.offerPriceMinor ?? values.originalPriceMinor ?? 0),
     currency: String(values.currency ?? "LKR"),
     available: values.available !== false,
     approvalStatus: String(values.approvalStatus ?? "pending"),
     status: String(values.status ?? "pending"),
+    ingredients: values.ingredients ?? [],
+    allergens: values.allergens ?? [],
+    variations: values.variations ?? [],
+    addons: values.addons ?? [],
+    stock: values.stock ?? null,
+    prepTimeMinutes: values.prepTimeMinutes ?? null,
+    mealSchedule: values.mealSchedule ?? null,
     ...(values.createdAt ? { createdAt: values.createdAt } : {}),
     ...(values.updatedAt ? { updatedAt: values.updatedAt } : {}),
   };
@@ -122,16 +192,23 @@ providerRoutes.post("/listings", async (c) => {
   const parsed = listingSchema.safeParse(await c.req.json());
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
   const body = parsed.data;
-  checkScope(p, body.universityId, body.serviceKey);
+  const universityId = user.universityId ?? p.universityId;
+  if (!universityId) throw Errors.forbidden("No university scope");
+  checkScope(p, universityId, body.serviceKey);
   if (body.serviceKey === "food" && body.categoryId && !isFoodCategoryKey(body.categoryId)) {
     throw Errors.validation("Invalid food category");
   }
+  const pricing = resolvePricing({
+    originalPriceMinor: body.originalPriceMinor,
+    offerPriceMinor: body.offerPriceMinor,
+  });
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const values: Record<string, unknown> = {
     id,
     ...body,
-    universityId: p.universityId,
+    ...pricing,
+    universityId,
     providerId: p.uid,
     vendorId: p.uid,
     approvalStatus: "pending",
@@ -144,7 +221,7 @@ providerRoutes.post("/listings", async (c) => {
   await createDocument(c.env, "service_listings", id, values);
   await auditMutation(c.env, user, "provider.listing.create", "service_listing", id, {
     serviceKey: body.serviceKey,
-    universityId: p.universityId ?? "",
+    universityId,
   });
   return c.json({ data: listingView(id, values) }, 201);
 });
@@ -160,14 +237,22 @@ async function updateListing(c: any, id: string, body: unknown) {
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
   const patch = parsed.data;
   const serviceKey = String(patch.serviceKey ?? doc.serviceKey ?? "");
-  const universityId = String(patch.universityId ?? doc.universityId ?? p.universityId ?? "");
+  const universityId = user.universityId ?? p.universityId ?? String(doc.universityId ?? "");
   checkScope(p, universityId, serviceKey);
   if (serviceKey === "food" && patch.categoryId && !isFoodCategoryKey(String(patch.categoryId))) {
     throw Errors.validation("Invalid food category");
   }
+  const pricing = resolvePricing(
+    {
+      originalPriceMinor: patch.originalPriceMinor,
+      offerPriceMinor: patch.offerPriceMinor,
+    },
+    doc,
+  );
   const now = new Date().toISOString();
   const values: Record<string, unknown> = {
     ...patch,
+    ...pricing,
     approvalStatus: "pending",
     status: "pending",
     updatedBy: user.uid,

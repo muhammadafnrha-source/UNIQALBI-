@@ -17,6 +17,8 @@ R2_PUBLIC_BUCKET = "uniqalbi-public-assets-dev"
 R2_PRIVATE_BUCKET = "uniqalbi-private-assets-dev"
 R2_COMMUNITY_BUCKET = "uniqalbi-community-media-dev"
 R2_EPHEMERAL_BUCKET = "uniqalbi-ephemeral-media-dev"
+# IANA timezone used to derive UniqSnap posting windows and windowDate.
+UNIQSNAP_TIMEZONE = "Asia/Colombo"
 
 # R2 buckets
 [[r2_buckets]]
@@ -50,8 +52,8 @@ crons = ["*/5 * * * *", "0 * * * *", "0 2 * * *"]
 
 [env.staging]
 name = "uniqalbi-api-staging"
-vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "uniqalbi-staging", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "" }
+vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "uniqalbi-staging", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "", UNIQSNAP_TIMEZONE = "Asia/Colombo" }
 
 [env.production]
 name = "uniqalbi-api-production"
-vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "uniqalbi-prod", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "" }
+vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "uniqalbi-prod", FIREBASE_HOSTING_SITES = "", ALLOWED_ORIGINS = "", UNIQSNAP_TIMEZONE = "Asia/Colombo" }

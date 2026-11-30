@@ -127,6 +127,79 @@ class AdminApi {
   Future<void> deleteProvider(String uid) =>
       delete('/admin/providers/${Uri.encodeComponent(uid)}');
 
+  // --- Orders admins -----------------------------------------------------
+
+  /// The Worker mints the password when [temporaryPassword] is omitted, and
+  /// always returns it exactly once in the response for display to the admin.
+  Future<Map<String, dynamic>> createOrdersAdmin({
+    required String email,
+    required String displayName,
+    required String universityId,
+    String? phone,
+    String? temporaryPassword,
+  }) async =>
+      unwrapData((await post('/admin/orders-admins', data: <String, dynamic>{
+        'email': email.trim(),
+        'displayName': displayName.trim(),
+        'universityId': universityId,
+        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+        if (temporaryPassword != null && temporaryPassword.isNotEmpty)
+          'temporaryPassword': temporaryPassword,
+      })).data);
+
+  Future<List<Map<String, dynamic>>> listOrdersAdmins({
+    String? universityId,
+    String? status,
+  }) async =>
+      parseAdminDocs((await get('/admin/orders-admins',
+              queryParameters: _query(universityId: universityId, status: status)))
+          .data);
+
+  Future<Map<String, dynamic>> setOrdersAdminStatus(String uid, String status) async =>
+      unwrapData((await patch(
+        '/admin/orders-admins/${Uri.encodeComponent(uid)}',
+        data: <String, dynamic>{'status': status},
+      )).data);
+
+  /// The Worker generates and returns a new one-time password.
+  Future<Map<String, dynamic>> resetOrdersAdminPassword(String uid) async =>
+      unwrapData((await post(
+        '/admin/orders-admins/${Uri.encodeComponent(uid)}/reset-password',
+      )).data);
+
+  // --- Unified orders ----------------------------------------------------
+
+  Future<List<Map<String, dynamic>>> getOrders({
+    String? serviceKey,
+    String? universityId,
+    String? status,
+    String? categoryId,
+    int limit = 100,
+  }) async {
+    final queryParameters = <String, dynamic>{
+      if (serviceKey != null && serviceKey.isNotEmpty) 'serviceKey': serviceKey,
+      if (universityId != null && universityId.isNotEmpty) 'universityId': universityId,
+      if (status != null && status.isNotEmpty) 'status': status,
+      if (categoryId != null && categoryId.isNotEmpty) 'categoryId': categoryId,
+      'limit': limit,
+    };
+    return parseAdminDocs((await get('/admin/orders', queryParameters: queryParameters)).data);
+  }
+
+  Future<Map<String, dynamic>> updateOrderStatus(
+    String collection,
+    String id,
+    String status,
+  ) async =>
+      unwrapData((await patch(
+        '/admin/orders/${Uri.encodeComponent(collection)}/${Uri.encodeComponent(id)}/status',
+        data: <String, dynamic>{'status': status},
+      )).data);
+
+  Future<void> archiveOrder(String collection, String id) => post(
+        '/admin/orders/${Uri.encodeComponent(collection)}/${Uri.encodeComponent(id)}/archive',
+      );
+
   // --- Unified listings --------------------------------------------------
 
   Future<List<Map<String, dynamic>>> listListings({

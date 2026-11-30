@@ -58,10 +58,66 @@ void main() {
       imageUrl: 'https://example.com/meal.jpg',
       available: true,
     ).toPayload();
-    expect(payload.keys, containsAll(['title', 'description', 'priceMinor', 'currency', 'categoryId', 'imageUrl', 'available', 'serviceKey']));
+    expect(payload.keys, containsAll([
+      'title', 'description', 'priceMinor', 'originalPriceMinor',
+      'currency', 'categoryId', 'imageUrl', 'available', 'serviceKey',
+    ]));
+    expect(payload['priceMinor'], 500);
+    expect(payload['originalPriceMinor'], 500);
+    expect(payload.containsKey('offerPriceMinor'), isFalse);
     for (final forbidden in ['approvalStatus', 'status', 'providerId', 'vendorId', 'universityId', 'role', 'approved']) {
       expect(payload.containsKey(forbidden), isFalse, reason: '$forbidden must be Worker-owned');
     }
+  });
+
+  test('offer price and food details are sent without universityId', () {
+    final payload = ListingDraft(
+      serviceKey: 'food',
+      title: 'Meal',
+      description: 'Desc',
+      priceMinor: 400,
+      originalPriceMinor: 500,
+      offerPriceMinor: 400,
+      currency: 'LKR',
+      categoryId: 'meal-cat-1',
+      imageUrl: '',
+      available: true,
+      ingredients: const <String>['rice', 'lentils'],
+      allergens: const <String>['peanuts'],
+      variations: const <Map<String, dynamic>>[
+        <String, dynamic>{'name': 'Large', 'priceMinor': 600},
+      ],
+      addons: const <Map<String, dynamic>>[],
+      stock: 12,
+      prepTimeMinutes: 15,
+      mealSchedule: const <String>['lunch'],
+    ).toPayload();
+    expect(payload['originalPriceMinor'], 500);
+    expect(payload['offerPriceMinor'], 400);
+    expect(payload['priceMinor'], 400);
+    expect(payload['categoryId'], 'meal-cat-1');
+    expect(payload['ingredients'], <String>['rice', 'lentils']);
+    expect(payload['allergens'], <String>['peanuts']);
+    expect(payload['stock'], 12);
+    expect(payload['prepTimeMinutes'], 15);
+    expect(payload['mealSchedule'], <String>['lunch']);
+    expect(payload['variations'], <dynamic>[
+      <String, dynamic>{'name': 'Large', 'priceMinor': 600},
+    ]);
+    expect(payload.containsKey('universityId'), isFalse);
+  });
+
+  test('resolved category id comes from the Firestore document id', () {
+    final categories = resolveAssignedCategories(['housing'], const [
+      <String, dynamic>{
+        'id': 'service-cat-42',
+        'key': 'housing',
+        'name': 'Housing',
+        'status': 'active',
+      },
+    ]);
+    expect(categories.single.id, 'service-cat-42');
+    expect(categories.single.key, 'accommodation');
   });
 
   test('admin claims cannot pass the provider gate', () {

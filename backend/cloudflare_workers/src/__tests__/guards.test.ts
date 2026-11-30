@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
 const getDocumentMock = vi.hoisted(() => vi.fn());
+const verifyTokenMock = vi.hoisted(() => vi.fn());
 vi.mock("../services/firestoreDocs", () => ({ getDocument: getDocumentMock }));
+vi.mock("../security/firebaseAuth", () => ({ verifyFirebaseIdToken: verifyTokenMock }));
 import type { Env, AuthedUser, Variables } from "../types";
 import {
   ADMIN_ROLES,
+  ORDERS_ADMIN_ROLES,
   assertProviderCategory,
   assertUniversityScope,
+  authMiddleware,
+  isPlatformRole,
   requireActiveProvider,
   requireAdminRoles,
   requirePermission,
@@ -92,11 +97,29 @@ describe("role and scope guards", () => {
     expect((c.get("providerProfile") as any).uid).toBe("u1");
   });
 
-  it("lists all contract admin roles", () => {
+  it("lists all contract admin roles without the restricted orders role", () => {
     expect([...ADMIN_ROLES]).toEqual([
       "super_admin", "platform_admin", "university_admin", "operations_manager",
       "finance_manager", "content_moderator", "customer_support_agent",
     ]);
+    expect([...ORDERS_ADMIN_ROLES]).toEqual(["orders_admin"]);
+    expect([...ADMIN_ROLES]).not.toContain("orders_admin");
+    expect(isPlatformRole("orders_admin")).toBe(false);
+  });
+
+  it("rejects suspended and disabled profiles during authentication", async () => {
+    const suspended = context(user("student"));
+    (suspended as any).req = { header: () => "Bearer token" };
+    verifyTokenMock.mockResolvedValueOnce({ uid: "u1", role: "student", status: "suspended" });
+    await expect(authMiddleware(suspended, async () => {}))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    const disabled = context(user("student"));
+    (disabled as any).req = { header: () => "Bearer token" };
+    verifyTokenMock.mockResolvedValueOnce({ uid: "u1", role: "student" });
+    getDocumentMock.mockResolvedValueOnce({ role: "student", status: "disabled" });
+    await expect(authMiddleware(disabled, async () => {}))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
 

@@ -68,7 +68,23 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
     final description = TextEditingController(text: listing.description);
     final imageUrl = TextEditingController(text: listing.imageUrl);
     final categoryId = TextEditingController(text: listing.categoryId);
-    final price = TextEditingController(text: '${listing.priceMinor / 100}');
+    final price = TextEditingController(
+      text: (listing.originalPriceMinor / 100).toStringAsFixed(2),
+    );
+    final offerPrice = TextEditingController(
+      text: listing.offerPriceMinor == null
+          ? ''
+          : (listing.offerPriceMinor! / 100).toStringAsFixed(2),
+    );
+    final ingredients = TextEditingController(text: joinCsvStrings(listing.ingredients));
+    final allergens = TextEditingController(text: joinCsvStrings(listing.allergens));
+    final variations = TextEditingController(text: joinNamePriceOptions(listing.variations));
+    final addons = TextEditingController(text: joinNamePriceOptions(listing.addons));
+    final stock = TextEditingController(text: listing.stock == null ? '' : '${listing.stock}');
+    final prepTime = TextEditingController(
+      text: listing.prepTimeMinutes == null ? '' : '${listing.prepTimeMinutes}',
+    );
+    final mealSchedule = TextEditingController(text: joinCsvStrings(listing.mealSchedule));
     final currency = TextEditingController(text: listing.currency);
     bool available = listing.available;
     bool saving = false;
@@ -109,10 +125,21 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
                       enabled: !saving,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       decoration: const InputDecoration(
-                        labelText: 'Price (major units)',
+                        labelText: 'Original price (major units)',
                         helperText: 'The Worker validates and stores minor units.',
                       ),
-                      validator: (v) => double.tryParse(v?.trim() ?? '') == null ? 'Enter a number' : null,
+                      validator: (v) => _validateMajorPrice(v?.trim() ?? ''),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: offerPrice,
+                      enabled: !saving,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Offer price (optional)',
+                        helperText: 'Effective price charged to students when set.',
+                      ),
+                      validator: (v) => _validateOfferPrice(v?.trim() ?? '', price.text),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
@@ -132,6 +159,79 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
                       controller: imageUrl,
                       enabled: !saving,
                       decoration: const InputDecoration(labelText: 'Image URL'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: ingredients,
+                      enabled: !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Ingredients',
+                        helperText: 'Comma separated',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: allergens,
+                      enabled: !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Allergens',
+                        helperText: 'Comma separated',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: mealSchedule,
+                      enabled: !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Meal schedule',
+                        helperText: 'Comma separated',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: stock,
+                            enabled: !saving,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'Stock'),
+                            validator: (v) => (v ?? '').trim().isNotEmpty && int.tryParse(v!.trim()) == null
+                                ? 'Use a whole number'
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextFormField(
+                            controller: prepTime,
+                            enabled: !saving,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'Prep time (minutes)'),
+                            validator: (v) => (v ?? '').trim().isNotEmpty && int.tryParse(v!.trim()) == null
+                                ? 'Use a whole number'
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: variations,
+                      enabled: !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Variations',
+                        helperText: 'Comma separated name:price',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: addons,
+                      enabled: !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Add-ons',
+                        helperText: 'Comma separated name:price',
+                      ),
                     ),
                     SwitchListTile(
                       title: const Text('Available'),
@@ -159,16 +259,29 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
                   : () async {
                       if (!formKey.currentState!.validate()) return;
                       setDialogState(() => saving = true);
-                      final priceValue = double.parse(price.text.trim());
+                      final originalMinor = (double.parse(price.text.trim()) * 100).round();
+                      final offerMinor = offerPrice.text.trim().isEmpty
+                          ? null
+                          : (double.parse(offerPrice.text.trim()) * 100).round();
                       try {
                         await ref.read(adminApiProvider).updateListing(listing.id, <String, dynamic>{
                           'title': title.text.trim(),
                           'description': description.text.trim(),
                           'imageUrl': imageUrl.text.trim(),
                           'categoryId': categoryId.text.trim(),
-                          'priceMinor': (priceValue * 100).round(),
+                          'originalPriceMinor': originalMinor,
+                          if (offerMinor != null) 'offerPriceMinor': offerMinor,
+                          'priceMinor': offerMinor ?? originalMinor,
                           'currency': currency.text.trim().toUpperCase(),
                           'available': available,
+                          'ingredients': parseCsvStrings(ingredients.text),
+                          'allergens': parseCsvStrings(allergens.text),
+                          'variations': parseNamePriceOptions(variations.text),
+                          'addons': parseNamePriceOptions(addons.text),
+                          'mealSchedule': parseCsvStrings(mealSchedule.text),
+                          if (parseOptionalInt(stock.text) != null) 'stock': parseOptionalInt(stock.text),
+                          if (parseOptionalInt(prepTime.text) != null)
+                            'prepTimeMinutes': parseOptionalInt(prepTime.text),
                         });
                         if (dialogContext.mounted) Navigator.pop(dialogContext, true);
                       } catch (e) {
@@ -186,7 +299,10 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
         ),
       ),
     );
-    for (final controller in [title, description, imageUrl, categoryId, price, currency]) {
+    for (final controller in [
+      title, description, imageUrl, categoryId, price, offerPrice, currency,
+      ingredients, allergens, variations, addons, stock, prepTime, mealSchedule,
+    ]) {
       controller.dispose();
     }
     if (saved == true) await _load();
@@ -343,7 +459,8 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
                                   title: Text(listing.title.isEmpty ? listing.id : listing.title),
                                   subtitle: Text(
                                     '${listing.serviceKey} • ${labelFor(listing.approvalStatus)} • '
-                                    '${listing.currency} ${(listing.priceMinor / 100).toStringAsFixed(2)} • '
+                                    '${listing.currency} ${(listing.effectivePriceMinor / 100).toStringAsFixed(2)}'
+                                    '${listing.hasOffer ? ' (offer)' : ''} • '
                                     '${listing.universityId.isEmpty ? 'No university' : listing.universityId}',
                                   ),
                                   trailing: busy
@@ -388,4 +505,24 @@ class _ListingsPageState extends ConsumerState<ListingsPage> {
       ),
     );
   }
+}
+
+String? _validateMajorPrice(String raw) {
+  if (raw.isEmpty) return 'Enter a price';
+  if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(raw)) return 'Use up to two decimal places';
+  final value = double.parse(raw);
+  if (value <= 0) return 'Price must be greater than zero';
+  if ((value * 100).round() > 100000000) return 'Price is too large';
+  return null;
+}
+
+String? _validateOfferPrice(String offer, String originalRaw) {
+  if (offer.isEmpty) return null;
+  final error = _validateMajorPrice(offer);
+  if (error != null) return error;
+  final offerMinor = (double.parse(offer) * 100).round();
+  final original = double.tryParse(originalRaw);
+  if (original == null) return 'Enter a valid original price';
+  if (offerMinor > (original * 100).round()) return 'Offer cannot exceed original price';
+  return null;
 }

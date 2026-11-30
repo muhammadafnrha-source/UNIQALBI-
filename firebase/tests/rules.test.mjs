@@ -34,6 +34,11 @@ async function run() {
     universityId: "uni-b",
     status: "active",
   });
+  await seed("student-c", {
+    role: "student",
+    universityId: "uni-a",
+    status: "active",
+  });
   await seed("escalate-me", {
     role: "student",
     universityId: "uni-a",
@@ -63,6 +68,26 @@ async function run() {
     await ctx.firestore().doc("notifications/n2").set({ userId: "student-b", title: "Other", read: false, createdAt: new Date() });
     await ctx.firestore().doc("notifications/broadcast-legacy").set({ type: "broadcast", title: "Legacy broadcast", read: false, createdAt: new Date() });
     await ctx.firestore().doc("notification_preferences/student-a").set({ messages: true, orders: true, community: true, system: true });
+    await ctx.firestore().doc("uniqsnap/snap-1").set({
+      id: "snap-1",
+      senderId: "student-a",
+      senderDisplayName: "Student A",
+      universityId: "uni-a",
+      audience: "university",
+      mediaType: "photo",
+      status: "active",
+      r2Key: "uniqsnap/student-a/snap-1.jpg",
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
+    await ctx.firestore().doc("uniqsnap_views/snap-1_student-a").set({
+      id: "snap-1_student-a",
+      snapId: "snap-1",
+      viewerId: "student-a",
+      senderId: "student-a",
+      universityId: "uni-a",
+      viewedAt: new Date(),
+    });
     await ctx.firestore().doc("community_posts/post-a").set({
       authorId: "student-a", universityId: "uni-a", scope: "university", status: "published",
     });
@@ -81,10 +106,15 @@ async function run() {
     await ctx.firestore().doc("community_reactions/r2").set({
       postId: "post-a", userId: "student-b", universityId: "uni-b",
     });
+    // The assertions below create these IDs; reset them so repeated emulator
+    // runs stay deterministic instead of turning create into an update.
+    await ctx.firestore().doc("community_reactions/r3").delete();
+    await ctx.firestore().doc("community_reactions/r4").delete();
   });
 
   const student = testEnv.authenticatedContext("student-a").firestore();
   const otherStudent = testEnv.authenticatedContext("student-b").firestore();
+  const sameUniStudent = testEnv.authenticatedContext("student-c").firestore();
   const superAdmin = testEnv.authenticatedContext("super").firestore();
   const platformAdmin = testEnv.authenticatedContext("platform").firestore();
   const uniAdminA = testEnv.authenticatedContext("uni-admin-a").firestore();
@@ -121,32 +151,39 @@ async function run() {
     platformAdmin.doc("users/escalate-me").update({ displayName: "Renamed" }),
   );
 
-  // --- UniqSnap metadata ---
-  const snapRef = testEnv
-    .authenticatedContext("student-a")
-    .firestore()
-    .doc("uniqsnap/snap-1");
-  await assertSucceeds(
-    snapRef.set({
-      id: "snap-1",
+  // --- UniqSnap metadata (Worker-owned writes; same-university stories) ---
+  const snapRef = student.doc("uniqsnap/snap-1");
+  await assertSucceeds(snapRef.get());
+  await assertSucceeds(sameUniStudent.doc("uniqsnap/snap-1").get());
+  await assertFails(otherStudent.doc("uniqsnap/snap-1").get());
+  await assertFails(guest.doc("uniqsnap/snap-1").get());
+  await assertSucceeds(superAdmin.doc("uniqsnap/snap-1").get());
+  await assertFails(
+    snapRef.set({ id: "snap-1", senderId: "student-a", universityId: "uni-a" }),
+  );
+  await assertFails(snapRef.update({ status: "expired", deletionStatus: "deleted" }));
+  await assertFails(
+    student.doc("uniqsnap/snap-2").set({
+      id: "snap-2",
       senderId: "student-a",
-      recipientId: "student-b",
-      status: "sent",
-      r2Key: "uniqsnap/student-a/5b7c9d2e-1a3f-4b6d-8f0a-2c4e6d8f0a1b.jpg",
-      createdAt: new Date(),
+      universityId: "uni-a",
+      audience: "university",
+      status: "active",
     }),
   );
-  await assertFails(guest.doc("uniqsnap/snap-1").get());
-  await assertSucceeds(otherStudent.doc("uniqsnap/snap-1").get());
-  await assertSucceeds(student.doc("uniqsnap/snap-1").get());
+
+  const viewRef = student.doc("uniqsnap_views/snap-1_student-a");
+  await assertSucceeds(viewRef.get());
+  await assertSucceeds(superAdmin.doc("uniqsnap_views/snap-1_student-a").get());
+  await assertFails(otherStudent.doc("uniqsnap_views/snap-1_student-a").get());
   await assertFails(
-    otherStudent
-      .doc("uniqsnap/snap-1")
-      .update({ senderId: "student-b", status: "viewed" }),
+    student.doc("uniqsnap_views/forged-view").set({
+      id: "forged-view",
+      snapId: "snap-1",
+      viewerId: "student-a",
+    }),
   );
-  await assertSucceeds(
-    otherStudent.doc("uniqsnap/snap-1").update({ status: "viewed", deletionStatus: "deleted" }),
-  );
+  await assertFails(viewRef.update({ viewedAt: new Date() }));
 
   // --- Server-only collections ---
   await assertFails(student.collection("deletion_jobs").get());

@@ -144,6 +144,27 @@ export async function createDocument(
   if (!res.ok) throw Errors.internal(`Failed to create ${collection} document`);
 }
 
+/**
+ * Create a document only when its id is still free. Returns false when another
+ * writer created the same id (Firestore reports ALREADY_EXISTS as HTTP 409).
+ * Existing createDocument behaviour is intentionally unchanged.
+ */
+export async function createDocumentIfAbsent(
+  env: Env,
+  collection: string,
+  id: string,
+  values: Record<string, unknown>,
+): Promise<boolean> {
+  const res = await privilegedFetch(
+    env,
+    `${encodeURIComponent(collection)}?documentId=${encodeURIComponent(id)}`,
+    { method: "POST", body: JSON.stringify({ fields: makeFields(values) }) },
+  );
+  if (res.status === 409) return false;
+  if (!res.ok) throw Errors.internal(`Failed to create ${collection} document`);
+  return true;
+}
+
 export async function patchDocument(
   env: Env,
   path: string,

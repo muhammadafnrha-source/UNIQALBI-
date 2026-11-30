@@ -190,9 +190,13 @@ class ProviderCategory {
     required this.key,
     required this.name,
     required this.icon,
+    String? id,
     this.isActive = true,
-  });
+  }) : id = id ?? key;
 
+  /// Firestore document ID from `service_categories`. This is the real
+  /// `categoryId` sent on listing create/patch payloads (never a human label).
+  final String id;
   final String key;
   final String name;
   final IconData icon;
@@ -225,6 +229,7 @@ List<ProviderCategory> resolveAssignedCategories(
     if (status == 'inactive' || status == 'disabled') continue;
     categories.add(ProviderCategory(
       key: key,
+      id: _text(doc?['id']) ?? _text(doc?['key']) ?? key,
       name: _text(doc?['name']) ?? humanizeServiceKey(key),
       icon: iconForServiceKey(key),
     ));
@@ -244,13 +249,30 @@ List<ServiceListing> filterListingsForCategories(
   return listings.where((listing) => allowed.contains(canonicalServiceKey(listing.serviceKey))).toList();
 }
 
+/// The Worker caps prices at 100,000,000 minor units.
+const int maxPriceMinor = 100000000;
+
 String? validatePriceInput(String? raw) {
   final value = (raw ?? '').trim().replaceAll(',', '');
   if (value.isEmpty) return 'Enter a price';
   if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value)) return 'Use a price with up to two decimal places';
   final minor = parsePriceToMinor(value);
   if (minor == null || minor <= 0) return 'Price must be greater than zero';
-  if (minor > 100000000000) return 'Price is too large';
+  if (minor > maxPriceMinor) return 'Price is too large';
+  return null;
+}
+
+/// Optional discounted price: blank is allowed, otherwise it must be a valid
+/// positive price no greater than the original price.
+String? validateOfferPriceInput(String? raw, String? originalRaw) {
+  final offer = (raw ?? '').trim();
+  if (offer.isEmpty) return null;
+  final error = validatePriceInput(offer);
+  if (error != null) return error;
+  final offerMinor = parsePriceToMinor(offer);
+  final originalMinor = parsePriceToMinor(originalRaw ?? '');
+  if (offerMinor == null || originalMinor == null) return 'Enter a valid price';
+  if (offerMinor > originalMinor) return 'Offer price cannot exceed original price';
   return null;
 }
 
@@ -294,54 +316,119 @@ class ListingDraft {
     required this.title,
     required this.description,
     required this.priceMinor,
+    int? originalPriceMinor,
+    this.offerPriceMinor,
     required this.currency,
     required this.categoryId,
     required this.imageUrl,
     required this.available,
-  });
+    this.ingredients = const <String>[],
+    this.allergens = const <String>[],
+    this.variations = const <Map<String, dynamic>>[],
+    this.addons = const <Map<String, dynamic>>[],
+    this.stock,
+    this.prepTimeMinutes,
+    this.mealSchedule = const <String>[],
+  }) : originalPriceMinor = originalPriceMinor ?? priceMinor;
 
   final String? id;
   final String serviceKey;
   final String title;
   final String description;
+
+  /// Effective charge price; the Worker derives it from the prices below.
   final int priceMinor;
+  final int originalPriceMinor;
+  final int? offerPriceMinor;
   final String currency;
   final String categoryId;
   final String imageUrl;
   final bool available;
+
+  final List<String> ingredients;
+  final List<String> allergens;
+  final List<Map<String, dynamic>> variations;
+  final List<Map<String, dynamic>> addons;
+  final int? stock;
+  final int? prepTimeMinutes;
+  final List<String> mealSchedule;
+
+  bool get isFood => canonicalServiceKey(serviceKey) == 'food';
 
   factory ListingDraft.fromListing(ServiceListing listing) => ListingDraft(
         id: listing.id,
         serviceKey: canonicalServiceKey(listing.serviceKey),
         title: listing.title,
         description: listing.description,
-        priceMinor: listing.priceMinor,
+        priceMinor: listing.effectivePriceMinor,
+        originalPriceMinor: listing.originalPriceMinor,
+        offerPriceMinor: listing.offerPriceMinor,
         currency: listing.currency,
         categoryId: listing.categoryId,
         imageUrl: listing.imageUrl,
         available: listing.available,
+        ingredients: listing.ingredients,
+        allergens: listing.allergens,
+        variations: listing.variations,
+        addons: listing.addons,
+        stock: listing.stock,
+        prepTimeMinutes: listing.prepTimeMinutes,
+        mealSchedule: listing.mealSchedule,
       );
 
-  ListingDraft copyWith({bool? available, String? title, String? description, int? priceMinor, String? imageUrl, String? categoryId}) => ListingDraft(
+  ListingDraft copyWith({
+    bool? available,
+    String? title,
+    String? description,
+    int? priceMinor,
+    int? originalPriceMinor,
+    int? offerPriceMinor,
+    bool clearOfferPrice = false,
+    String? imageUrl,
+    String? categoryId,
+  }) =>
+      ListingDraft(
         id: id,
         serviceKey: serviceKey,
         title: title ?? this.title,
         description: description ?? this.description,
         priceMinor: priceMinor ?? this.priceMinor,
+        originalPriceMinor: originalPriceMinor ?? this.originalPriceMinor,
+        offerPriceMinor:
+            clearOfferPrice ? null : (offerPriceMinor ?? this.offerPriceMinor),
         currency: currency,
         categoryId: categoryId ?? this.categoryId,
         imageUrl: imageUrl ?? this.imageUrl,
         available: available ?? this.available,
+        ingredients: ingredients,
+        allergens: allergens,
+        variations: variations,
+        addons: addons,
+        stock: stock,
+        prepTimeMinutes: prepTimeMinutes,
+        mealSchedule: mealSchedule,
       );
 
   Map<String, dynamic> toPayload() => <String, dynamic>{
         'serviceKey': serviceKey,
         'title': title,
         'description': description,
-        'priceMinor': priceMinor,
-        'currency': currency,
-        'categoryId': categoryId,
         'imageUrl': imageUrl,
+        'categoryId': categoryId,
         'available': available,
+        'currency': currency,
+        'originalPriceMinor': originalPriceMinor,
+        if (offerPriceMinor != null) 'offerPriceMinor': offerPriceMinor,
+        // Retained for older Worker deployments; the server recomputes it.
+        'priceMinor': priceMinor,
+        if (isFood) ...<String, dynamic>{
+          'ingredients': ingredients,
+          'allergens': allergens,
+          'variations': variations,
+          'addons': addons,
+          'mealSchedule': mealSchedule,
+          if (stock != null) 'stock': stock,
+          if (prepTimeMinutes != null) 'prepTimeMinutes': prepTimeMinutes,
+        },
       };
 }

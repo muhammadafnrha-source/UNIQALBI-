@@ -12,6 +12,7 @@ import 'package:uniqalbi_shared_models/shared_models.dart';
 
 import '../features/university/university_providers.dart';
 import '../utils/app_helpers.dart';
+import 'uniqsnap_service.dart';
 
 /// Adds the document id to the payload so shared models built from a Worker
 /// response and models built from a Firestore snapshot behave identically.
@@ -212,38 +213,90 @@ final ownNotificationsStreamProvider = StreamProvider<List<AppNotification>>((re
           .toList());
 });
 
-/// The UniqSnap inbox is metadata only: media stays in ephemeral R2 and is
-/// fetched through a short-lived signed URL issued by `/api/uniqsnap/:id/open`.
+/// University-scoped, active UniqSnap stories. Metadata comes from Firestore;
+/// media stays in ephemeral R2 and is fetched only through a short-lived signed
+/// URL issued by `/api/uniqsnap/:id/open`. Expired snaps are filtered on the
+/// client as well, so a lagging Worker cleanup cannot keep them in the tray.
 final uniqsnapInboxStreamProvider = StreamProvider<List<UniqSnap>>((ref) {
   final uid = ref.watch(authUidProvider).value;
-  if (uid == null) return Stream.value(const <UniqSnap>[]);
+  final universityId =
+      ref.watch(currentUserDocProvider).value?.data()?['universityId'] as String? ?? '';
+  if (uid == null || universityId.isEmpty) {
+    return Stream.value(const <UniqSnap>[]);
+  }
   return FirebaseFirestore.instance
       .collection('uniqsnap')
-      .where('recipientId', isEqualTo: uid)
+      .where('universityId', isEqualTo: universityId)
+      .where('status', isEqualTo: 'active')
+      .orderBy('createdAt', descending: true)
       .snapshots()
       .map((snapshot) {
-    final snaps = snapshot.docs.map(snapshotData).toList();
     final now = DateTime.now();
-    final visible = snaps.where((data) {
-      final status = data['status'] as String?;
-      if (status == 'viewed' || status == 'deleted' || status == 'expired') return false;
-      final expires = parseDate(data['expiresAt']);
-      return expires == null || expires.isAfter(now);
+    final visible = snapshot.docs.where((doc) {
+      final data = snapshotData(doc);
+      return uniqSnapVisible(data, now) && '${data['deletionStatus'] ?? ''}' != 'deleted';
     }).toList();
     visible.sort((a, b) {
-      final left = parseDate(a['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final right = parseDate(b['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final left = parseSnapDate(snapshotData(a)['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final right = parseSnapDate(snapshotData(b)['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
       return right.compareTo(left);
     });
-    return visible.map((data) {
-      // Shared model requires ISO strings; Firestore timestamps are converted.
+    return visible.map((doc) {
+      final data = snapshotData(doc);
+      // Firestore Timestamps are normalised to ISO strings for the shared model.
       final normalised = <String, dynamic>{
         ...data,
-        'expiresAt': (parseDate(data['expiresAt']) ?? DateTime.now().add(const Duration(hours: 24)))
+        'id': '${data['id'] ?? doc.id}',
+        'senderId': '${data['senderId'] ?? ''}',
+        'recipientId': '${data['recipientId'] ?? ''}',
+        'expiresAt': (parseSnapDate(data['expiresAt']) ?? now.add(const Duration(hours: 24)))
             .toIso8601String(),
-        'createdAt': (parseDate(data['createdAt']) ?? DateTime.now()).toIso8601String(),
+        'createdAt': (parseSnapDate(data['createdAt']) ?? now).toIso8601String(),
+        'isOwn': data['senderId'] == uid,
       };
       return UniqSnap.fromJson(normalised);
     }).toList();
   });
+});
+
+/// Ids of active snaps already viewed by the signed-in student. The screen
+/// combines this stream with the story feed to hide viewed snaps immediately.
+final uniqsnapViewsStreamProvider = StreamProvider<Set<String>>((ref) {
+  final uid = ref.watch(authUidProvider).value;
+  if (uid == null) return Stream.value(const <String>{});
+
+  Stream<Set<String>> views() async* {
+    try {
+      await for (final snapshot in FirebaseFirestore.instance
+          .collection('uniqsnap_views')
+          .where('viewerId', isEqualTo: uid)
+          .snapshots()) {
+        yield snapshot.docs
+            .map((doc) => '${doc.data()['snapId'] ?? ''}')
+            .where((id) => id.isNotEmpty)
+            .toSet();
+      }
+    } catch (_) {
+      // Rules or a missing index can reject the collection query. Fall back to
+      // deterministic per-snap document reads in the service.
+      final service = ref.read(uniqsnapServiceProvider);
+      var ids = ref.read(uniqsnapInboxStreamProvider).value
+              ?.map((snap) => snap.id)
+              .toList() ??
+          <String>[];
+      if (ids.isEmpty) {
+        try {
+          ids = (await service.feed())
+              .map((snap) => '${snap['id'] ?? ''}')
+              .where((id) => id.isNotEmpty)
+              .toList();
+        } catch (_) {
+          ids = <String>[];
+        }
+      }
+      yield await service.viewedSnapIds(uid, ids);
+    }
+  }
+
+  return views();
 });

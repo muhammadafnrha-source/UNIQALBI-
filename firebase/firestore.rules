@@ -222,17 +222,27 @@ service cloud.firestore {
       allow delete: if isSignedIn() && resource.data.blockerId == uid();
     }
 
-    // UniqSnap (metadata only; media via Workers)
+    // UniqSnap (metadata only; media, quotas and view claims are Worker-only)
     match /uniqsnap/{id} {
-      allow read: if isSignedIn() && (resource.data.senderId == uid() || resource.data.recipientId == uid() || isSuper());
-      allow create: if isSignedIn() && request.resource.data.senderId == uid();
-      allow update: if isSignedIn() && (resource.data.recipientId == uid() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','viewedAt','updatedAt','deletionStatus']) || isSuper());
-      allow delete: if false;
+      allow read: if isSignedIn() && (
+        isSuper()
+        || resource.data.senderId == uid()
+        // Legacy DM snaps stay readable by their original recipient.
+        || resource.data.recipientId == uid()
+        // University-scoped snaps: only active/expired metadata is exposed.
+        || (resource.data.get('audience', null) == 'university'
+            && sameUniversity(resource)
+            && resource.data.get('status', '') in ['active', 'expired'])
+      );
+      allow create, update, delete: if false;
+    }
+    match /uniqsnap_views/{id} {
+      allow read: if isSignedIn() && (resource.data.viewerId == uid() || isSuper());
+      allow write: if false;
     }
     match /snap_view_sessions/{id} {
-      allow read: if isSignedIn() && resource.data.recipientId == uid();
-      allow create: if isSignedIn();
-      allow update: if isSignedIn() && resource.data.recipientId == uid();
+      allow read: if isSignedIn() && (resource.data.userId == uid() || resource.data.recipientId == uid() || isSuper());
+      allow write: if false;
     }
     match /media_assets/{id} { allow read: if isAdmin(); allow write: if false; }
     match /deletion_jobs/{id} { allow read: if isAdmin(); allow write: if false; }

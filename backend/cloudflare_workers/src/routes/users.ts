@@ -5,7 +5,9 @@ import type { Env, Variables } from "../types";
 import { Errors } from "../types";
 import { getGoogleAccessToken, SCOPES } from "../services/googleAuth";
 import { privilegedFetch } from "../services/firestore";
-import { assertUniversityScope } from "../middleware/auth";
+import { patchDocument, queryDocuments } from "../services/firestoreDocs";
+import { assertUniversityScope, getUserDoc } from "../middleware/auth";
+import { normalizeDisplayName } from "./community";
 
 export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -52,6 +54,42 @@ userRoutes.get("/search", async (c) => {
     }));
   return c.json({ data });
 });
+
+/**
+ * Keep denormalised community author badges in sync after a profile patch.
+ * Best-effort by design: a community write failure must not fail /api/me.
+ */
+export async function syncCommunityAuthor(
+  env: Env,
+  uid: string,
+  patch: { displayName?: string; photoUrl?: string | null },
+): Promise<void> {
+  try {
+    const current = await getUserDoc(env, uid);
+    const displayName = normalizeDisplayName(patch.displayName ?? current?.displayName);
+    const photoUrl = Object.prototype.hasOwnProperty.call(patch, "photoUrl")
+      ? patch.photoUrl ?? null
+      : typeof current?.photoUrl === "string" && current.photoUrl.trim()
+        ? current.photoUrl.trim()
+        : null;
+    const fields = {
+      authorDisplayName: displayName,
+      authorPhotoUrl: photoUrl,
+      updatedAt: new Date().toISOString(),
+    };
+    for (const collection of ["community_posts", "community_comments"]) {
+      const docs = await queryDocuments(env, collection, [
+        { field: "authorId", value: uid },
+      ], { limit: 500 });
+      for (const doc of docs) {
+        if (!doc.id) continue;
+        await patchDocument(env, `${collection}/${encodeURIComponent(doc.id)}`, fields);
+      }
+    }
+  } catch (error) {
+    console.warn("community author sync failed", error);
+  }
+}
 
 const updateMeSchema = z.object({
   displayName: z.string().min(1).max(80).optional(),
@@ -116,6 +154,10 @@ userRoutes.patch("/", async (c) => {
     body: JSON.stringify({ fields }),
   });
   if (!res.ok) throw Errors.internal("Failed to update profile");
+  await syncCommunityAuthor(c.env, user.uid, {
+    ...(parsed.data.displayName !== undefined ? { displayName: parsed.data.displayName } : {}),
+    ...(parsed.data.photoUrl !== undefined ? { photoUrl: parsed.data.photoUrl } : {}),
+  });
   return c.json({ data: await res.json() });
 });
 

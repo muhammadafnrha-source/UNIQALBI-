@@ -39,6 +39,29 @@
       { "fieldPath": "senderId", "order": "ASCENDING" },
       { "fieldPath": "createdAt", "order": "DESCENDING" }
     ]},
+    { "collectionGroup": "uniqsnap", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "uniqsnap", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "expiresAt", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "uniqsnap", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "senderId", "order": "ASCENDING" },
+      { "fieldPath": "windowDate", "order": "ASCENDING" },
+      { "fieldPath": "windowKey", "order": "ASCENDING" }
+    ]},
+    { "collectionGroup": "uniqsnap_views", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "viewerId", "order": "ASCENDING" },
+      { "fieldPath": "viewedAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "uniqsnap_views", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "snapId", "order": "ASCENDING" },
+      { "fieldPath": "viewedAt", "order": "DESCENDING" }
+    ]},
     { "collectionGroup": "notifications", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "userId", "order": "ASCENDING" },
       { "fieldPath": "createdAt", "order": "DESCENDING" }

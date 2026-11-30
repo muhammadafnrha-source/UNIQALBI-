@@ -79,6 +79,50 @@ class WorkerApiClient {
         ));
   }
 
+  // --- Provider orders ---------------------------------------------------
+
+  /// Unified orders across approved services. University scope and provider
+  /// ownership are enforced by the Worker.
+  Future<List<Map<String, dynamic>>> getProviderOrders({
+    String? serviceKey,
+    String? status,
+    int limit = 100,
+  }) async {
+    final queryParameters = <String, dynamic>{
+      if (serviceKey != null && serviceKey.isNotEmpty) 'serviceKey': serviceKey,
+      if (status != null && status.isNotEmpty) 'status': status,
+      'limit': limit,
+    };
+    final raw = await _send(
+      () => _api.get<dynamic>(
+        '/api/provider/orders',
+        queryParameters: queryParameters,
+      ),
+    );
+    return _unwrapOrders(raw);
+  }
+
+  Future<Map<String, dynamic>> updateOrderStatus(
+    String collection,
+    String id,
+    String status,
+  ) async {
+    if (collection.isEmpty || id.isEmpty) {
+      throw const WorkerApiException(0, 'INVALID_ORDER', 'Order collection and id are required.');
+    }
+    final path = '/api/provider/orders/${Uri.encodeComponent(collection)}/${Uri.encodeComponent(id)}/status';
+    final raw = await _send(() => _api.patch<dynamic>(path, data: <String, dynamic>{'status': status}));
+    return _unwrapMap(raw);
+  }
+
+  Future<void> archiveOrder(String collection, String id) async {
+    if (collection.isEmpty || id.isEmpty) {
+      throw const WorkerApiException(0, 'INVALID_ORDER', 'Order collection and id are required.');
+    }
+    final path = '/api/provider/orders/${Uri.encodeComponent(collection)}/${Uri.encodeComponent(id)}/archive';
+    await _send(() => _api.post<dynamic>(path));
+  }
+
   /// Updates only fields already accepted by the existing `/api/me` route.
   /// Role, status, university scope on provider docs and approvals are not
   /// provider-editable.
@@ -219,6 +263,19 @@ class WorkerApiClient {
     if (value is! List) {
       throw const WorkerApiException(0, 'INVALID_RESPONSE', 'Unexpected list response from Worker.');
     }
+    return value
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  static List<Map<String, dynamic>> _unwrapOrders(dynamic data) {
+    Object? value = data;
+    if (data is Map) {
+      value = data['data'];
+      if (value is Map) value = value['orders'] ?? value['items'];
+    }
+    if (value is! List) return const <Map<String, dynamic>>[];
     return value
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))

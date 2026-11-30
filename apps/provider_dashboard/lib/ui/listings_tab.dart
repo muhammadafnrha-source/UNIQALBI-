@@ -177,7 +177,32 @@ class _CategoryListViewState extends State<_CategoryListView> {
                                 children: [
                                   Text(listing.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                                   const SizedBox(height: 4),
-                                  Text(formatPrice(listing.priceMinor, currency: listing.currency)),
+                                  listing.hasOffer
+                                      ? Row(
+                                          children: [
+                                            Text(
+                                              formatPrice(listing.originalPriceMinor, currency: listing.currency),
+                                              style: const TextStyle(
+                                                color: Colors.grey,
+                                                decoration: TextDecoration.lineThrough,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              formatPrice(listing.effectivePriceMinor, currency: listing.currency),
+                                              style: const TextStyle(
+                                                color: Color(0xFFFF6B00),
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            const Chip(
+                                              label: Text('Offer'),
+                                              visualDensity: VisualDensity.compact,
+                                            ),
+                                          ],
+                                        )
+                                      : Text(formatPrice(listing.originalPriceMinor, currency: listing.currency)),
                                   const SizedBox(height: 4),
                                   Text(listing.available ? 'Available' : 'Unavailable', style: const TextStyle(color: Colors.grey)),
                                   const SizedBox(height: 8),
@@ -281,6 +306,14 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
   late final TextEditingController _title;
   late final TextEditingController _description;
   late final TextEditingController _price;
+  late final TextEditingController _offerPrice;
+  late final TextEditingController _ingredients;
+  late final TextEditingController _allergens;
+  late final TextEditingController _variations;
+  late final TextEditingController _addons;
+  late final TextEditingController _stock;
+  late final TextEditingController _prepTime;
+  late final TextEditingController _mealSchedule;
   late String _currency;
   late String? _categoryId;
   late String _imageUrl;
@@ -298,7 +331,25 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
     _title = TextEditingController(text: listing?.title ?? '');
     _description = TextEditingController(text: listing?.description ?? '');
     _price = TextEditingController(
-      text: listing == null ? '' : (listing.priceMinor / 100).toStringAsFixed(2),
+      text: listing == null
+          ? ''
+          : (listing.originalPriceMinor / 100).toStringAsFixed(2),
+    );
+    _offerPrice = TextEditingController(
+      text: listing?.offerPriceMinor == null
+          ? ''
+          : (listing!.offerPriceMinor! / 100).toStringAsFixed(2),
+    );
+    _ingredients = TextEditingController(text: listing == null ? '' : joinCsvStrings(listing.ingredients));
+    _allergens = TextEditingController(text: listing == null ? '' : joinCsvStrings(listing.allergens));
+    _variations = TextEditingController(text: listing == null ? '' : joinNamePriceOptions(listing.variations));
+    _addons = TextEditingController(text: listing == null ? '' : joinNamePriceOptions(listing.addons));
+    _stock = TextEditingController(text: listing?.stock == null ? '' : '${listing!.stock}');
+    _prepTime = TextEditingController(
+      text: listing?.prepTimeMinutes == null ? '' : '${listing!.prepTimeMinutes}',
+    );
+    _mealSchedule = TextEditingController(
+      text: listing == null ? '' : joinCsvStrings(listing.mealSchedule),
     );
     _currency = listing?.currency ?? 'LKR';
     _categoryId = listing?.categoryId.isNotEmpty == true ? listing!.categoryId : null;
@@ -308,9 +359,21 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
 
   @override
   void dispose() {
-    _title.dispose();
-    _description.dispose();
-    _price.dispose();
+    for (final controller in <TextEditingController>[
+      _title,
+      _description,
+      _price,
+      _offerPrice,
+      _ingredients,
+      _allergens,
+      _variations,
+      _addons,
+      _stock,
+      _prepTime,
+      _mealSchedule,
+    ]) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -386,8 +449,11 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
-    final priceMinor = parsePriceToMinor(_price.text);
-    if (priceMinor == null) {
+    final originalMinor = parsePriceToMinor(_price.text);
+    final offerMinor = _offerPrice.text.trim().isEmpty
+        ? null
+        : parsePriceToMinor(_offerPrice.text);
+    if (originalMinor == null || (_offerPrice.text.trim().isNotEmpty && offerMinor == null)) {
       setState(() => _error = 'Enter a valid price.');
       return;
     }
@@ -401,12 +467,24 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
         serviceKey: widget.category.key,
         title: _title.text.trim(),
         description: _description.text.trim(),
-        priceMinor: priceMinor,
+        priceMinor: offerMinor ?? originalMinor,
+        originalPriceMinor: originalMinor,
+        offerPriceMinor: offerMinor,
         currency: _currency,
-        // Food IDs always come from the live Firestore food category picker.
-        categoryId: widget.category.key == 'food' ? (_categoryId ?? '') : '',
+        // Food IDs come from the live meal-category picker; every other
+        // service uses the real service_categories document ID.
+        categoryId: widget.category.key == 'food'
+            ? (_categoryId ?? widget.category.id)
+            : widget.category.id,
         imageUrl: _imageUrl,
         available: _available,
+        ingredients: parseCsvStrings(_ingredients.text),
+        allergens: parseCsvStrings(_allergens.text),
+        variations: parseNamePriceOptions(_variations.text),
+        addons: parseNamePriceOptions(_addons.text),
+        stock: parseOptionalInt(_stock.text),
+        prepTimeMinutes: parseOptionalInt(_prepTime.text),
+        mealSchedule: parseCsvStrings(_mealSchedule.text),
       );
       if (widget.listing == null) {
         await widget.api.createListing(draft);
@@ -458,7 +536,11 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
                       child: TextFormField(
                         controller: _price,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(labelText: 'Price', hintText: '0.00', border: OutlineInputBorder()),
+                        decoration: const InputDecoration(
+                          labelText: 'Original price',
+                          hintText: '0.00',
+                          border: OutlineInputBorder(),
+                        ),
                         validator: validatePriceInput,
                       ),
                     ),
@@ -474,11 +556,100 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _offerPrice,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Offer price (optional)',
+                    hintText: 'Leave empty for no discount',
+                    helperText: 'Students are charged this price when set.',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => validateOfferPriceInput(value, _price.text),
+                ),
                 if (widget.category.key == 'food') ...[
                   const SizedBox(height: 12),
                   _FoodCategoryPicker(
                     value: _categoryId,
                     onChanged: (value) => setState(() => _categoryId = value),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _ingredients,
+                    decoration: const InputDecoration(
+                      labelText: 'Ingredients',
+                      helperText: 'Comma separated',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _allergens,
+                    decoration: const InputDecoration(
+                      labelText: 'Allergens',
+                      helperText: 'Comma separated',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _mealSchedule,
+                    decoration: const InputDecoration(
+                      labelText: 'Meal schedule',
+                      helperText: 'Comma separated, e.g. breakfast, lunch',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _stock,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Stock',
+                            border: OutlineInputBorder(),
+                          ),
+                          validator: (value) => parseOptionalInt(value) == null && (value ?? '').trim().isNotEmpty
+                              ? 'Use a whole number'
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _prepTime,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Prep time (minutes)',
+                            border: OutlineInputBorder(),
+                          ),
+                          validator: (value) => parseOptionalInt(value) == null && (value ?? '').trim().isNotEmpty
+                              ? 'Use a whole number'
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _variations,
+                    decoration: const InputDecoration(
+                      labelText: 'Variations',
+                      helperText: 'Comma separated name:price, e.g. Large:150.00',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _addons,
+                    decoration: const InputDecoration(
+                      labelText: 'Add-ons',
+                      helperText: 'Comma separated name:price, e.g. Extra rice:80.00',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 12),

@@ -1,11 +1,19 @@
 // src/routes/uniqsnap.ts
+// University-scoped, windowed Stories-style snaps. Media stays in R2 until the
+// 24h expiry sweep; "view once" is enforced per viewer, not globally.
 import { Hono } from "hono";
 import { z } from "zod";
-import type { Env, Variables } from "../types";
+import type { Env, Variables, AuthedUser } from "../types";
 import { Errors } from "../types";
-import { r2Bucket, presignPut, presignGet, deleteObject } from "../security/r2";
+import { r2Bucket, presignPut, presignGet } from "../security/r2";
 import { parseUploadKey } from "../security/uploadKeys";
-import { createDeletionJob, privilegedFetch } from "../services/firestore";
+import { privilegedFetch } from "../services/firestore";
+import { createDocumentIfAbsent } from "../services/firestoreDocs";
+import {
+  UNIQSNAP_WINDOW_LIMIT,
+  getUniqSnapTimezone,
+  resolveUniqSnapWindow,
+} from "../services/uniqsnapWindows";
 
 export const uniqsnapRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -50,32 +58,11 @@ async function patchSnap(
   });
 }
 
-/** UniqSnap is campus-only: both parties must be active students at the same university. */
-async function assertSameUniversity(env: Env, senderId: string, recipientId: string) {
-  if (senderId === recipientId) throw Errors.validation("Cannot send a snap to yourself");
-  const [senderRes, recipientRes] = await Promise.all([
-    privilegedFetch(env, `users/${encodeURIComponent(senderId)}`),
-    privilegedFetch(env, `users/${encodeURIComponent(recipientId)}`),
-  ]);
-  if (!senderRes.ok || !recipientRes.ok) throw Errors.validation("Recipient not found");
-  const sender = (await senderRes.json()) as any;
-  const recipient = (await recipientRes.json()) as any;
-  const senderUniversity = sender.fields?.universityId?.stringValue;
-  const recipientUniversity = recipient.fields?.universityId?.stringValue;
-  if (!senderUniversity || !recipientUniversity || senderUniversity !== recipientUniversity) {
-    throw Errors.forbidden("Recipient must belong to your university");
-  }
-  if (recipient.fields?.status?.stringValue === "suspended") {
-    throw Errors.forbidden("Recipient is not active");
-  }
-}
-
 const LIMITS = {
   photoMaxBytes: 5 * 1024 * 1024,
   videoMaxBytes: 25 * 1024 * 1024,
   videoMaxSec: 30,
-  dailySendLimit: 50,
-  unopenedExpiryHours: 24,
+  expiryHours: 24,
   viewingDurationSec: 10,
 };
 
@@ -87,12 +74,216 @@ const EXT_BY_MIME: Record<string, string> = {
   "video/webm": "webm",
 };
 
-// Request upload authorization
+interface SenderProfile {
+  displayName: string;
+  universityId: string | null;
+  photoUrl?: string;
+}
+
+async function getSenderProfile(env: Env, uid: string, email?: string | null): Promise<SenderProfile> {
+  const res = await privilegedFetch(env, `users/${encodeURIComponent(uid)}`);
+  const f = res.ok ? (((await res.json()) as any).fields ?? {}) : {};
+  const photoUrl = f.photoUrl?.stringValue ?? f.profileImageUrl?.stringValue;
+  return {
+    displayName: f.displayName?.stringValue ?? f.name?.stringValue ?? email ?? uid,
+    universityId: f.universityId?.stringValue ?? null,
+    ...(typeof photoUrl === "string" && photoUrl ? { photoUrl } : {}),
+  };
+}
+
+async function requireUniversityId(env: Env, user: AuthedUser): Promise<string> {
+  if (user.universityId) return user.universityId;
+  const profile = await getSenderProfile(env, user.uid, user.email);
+  if (!profile.universityId) throw Errors.forbidden("University not found for your account");
+  return profile.universityId;
+}
+
+// ---------------------------------------------------------------------------
+// Per-user-per-window quota. The counter doc is authoritative; a snap query is
+// also used so snaps created before counters existed still count toward 3.
+// ---------------------------------------------------------------------------
+
+function counterId(uid: string, windowDate: string, windowKey: string): string {
+  return `${uid}_${windowDate}_${windowKey}`;
+}
+
+interface WindowCounter {
+  exists: boolean;
+  count: number;
+  updateTime?: string;
+}
+
+async function readWindowCounter(
+  env: Env,
+  uid: string,
+  windowDate: string,
+  windowKey: string,
+): Promise<WindowCounter> {
+  const res = await privilegedFetch(
+    env,
+    `uniqsnap_window_counts/${encodeURIComponent(counterId(uid, windowDate, windowKey))}`,
+  );
+  if (!res.ok) return { exists: false, count: 0 };
+  const doc = (await res.json()) as any;
+  const raw = Number(doc.fields?.count?.integerValue ?? doc.fields?.count?.doubleValue ?? 0);
+  return {
+    exists: true,
+    count: Number.isFinite(raw) ? Math.max(0, raw) : 0,
+    ...(typeof doc.updateTime === "string" ? { updateTime: doc.updateTime } : {}),
+  };
+}
+
+async function countWindowSnaps(
+  env: Env,
+  uid: string,
+  windowDate: string,
+  windowKey: string,
+): Promise<number> {
+  const rows = await runSnapQuery(env, {
+    from: [{ collectionId: "uniqsnap" }],
+    where: {
+      compositeFilter: {
+        op: "AND",
+        filters: [
+          { fieldFilter: { field: { fieldPath: "senderId" }, op: "EQUAL", value: { stringValue: uid } } },
+          { fieldFilter: { field: { fieldPath: "windowDate" }, op: "EQUAL", value: { stringValue: windowDate } } },
+          { fieldFilter: { field: { fieldPath: "windowKey" }, op: "EQUAL", value: { stringValue: windowKey } } },
+        ],
+      },
+    },
+    limit: 100,
+  });
+  return rows.filter((d) => {
+    const f = d.fields ?? {};
+    return f.senderId?.stringValue === uid
+      && f.windowDate?.stringValue === windowDate
+      && f.windowKey?.stringValue === windowKey;
+  }).length;
+}
+
+async function getWindowRemaining(
+  env: Env,
+  uid: string,
+  windowDate: string,
+  windowKey: string,
+): Promise<number> {
+  const [counter, snaps] = await Promise.all([
+    readWindowCounter(env, uid, windowDate, windowKey),
+    countWindowSnaps(env, uid, windowDate, windowKey),
+  ]);
+  return Math.max(0, UNIQSNAP_WINDOW_LIMIT - Math.max(counter.count, snaps));
+}
+
+/** Optimistically claim one slot in the window. Returns false when full. */
+async function claimWindowSlot(
+  env: Env,
+  uid: string,
+  windowDate: string,
+  windowKey: string,
+): Promise<boolean> {
+  const id = counterId(uid, windowDate, windowKey);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const current = await readWindowCounter(env, uid, windowDate, windowKey);
+    const now = new Date().toISOString();
+    if (!current.exists) {
+      const created = await createDocumentIfAbsent(env, "uniqsnap_window_counts", id, {
+        id,
+        userId: uid,
+        windowDate,
+        windowKey,
+        count: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (created) return true;
+      // Another request created it first; re-read and try to increment.
+      continue;
+    }
+    if (current.count >= UNIQSNAP_WINDOW_LIMIT) return false;
+
+    const precondition = current.updateTime
+      ? `&currentDocument.updateTime=${encodeURIComponent(current.updateTime)}`
+      : "";
+    const res = await privilegedFetch(
+      env,
+      `uniqsnap_window_counts/${encodeURIComponent(id)}?updateMask.fieldPaths=count&updateMask.fieldPaths=updatedAt${precondition}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          fields: {
+            count: { integerValue: String(current.count + 1) },
+            updatedAt: { timestampValue: now },
+          },
+        }),
+      },
+    );
+    if (res.ok) return true;
+    if (res.status === 400 || res.status === 409 || res.status === 429) continue;
+    throw Errors.internal("Failed to update UniqSnap window quota");
+  }
+  throw Errors.conflict("UniqSnap window quota is busy, please retry");
+}
+
+async function releaseWindowSlot(
+  env: Env,
+  uid: string,
+  windowDate: string,
+  windowKey: string,
+): Promise<void> {
+  try {
+    const id = counterId(uid, windowDate, windowKey);
+    const current = await readWindowCounter(env, uid, windowDate, windowKey);
+    if (!current.exists) return;
+    await privilegedFetch(
+      env,
+      `uniqsnap_window_counts/${encodeURIComponent(id)}?updateMask.fieldPaths=count&updateMask.fieldPaths=updatedAt`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          fields: {
+            count: { integerValue: String(Math.max(0, current.count - 1)) },
+            updatedAt: { timestampValue: new Date().toISOString() },
+          },
+        }),
+      },
+    );
+  } catch {
+    // Best effort: the authoritative claim already happened.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Window status
+// ---------------------------------------------------------------------------
+
+uniqsnapRoutes.get("/window-status", async (c) => {
+  const user = c.get("user");
+  const timezone = getUniqSnapTimezone(c.env);
+  const window = resolveUniqSnapWindow(new Date(), timezone);
+  const remaining = await getWindowRemaining(
+    c.env,
+    user.uid,
+    window.windowDate,
+    window.key,
+  );
+  return c.json({
+    data: {
+      key: window.key,
+      label: window.label,
+      windowDate: window.windowDate,
+      remaining,
+      limit: UNIQSNAP_WINDOW_LIMIT,
+      serverNow: window.serverNow,
+      timezone: window.timezone,
+    },
+  });
+});
+
+// Request upload authorization. No recipient: snaps are posted to the university.
 const uploadAuthSchema = z.object({
   mediaType: z.enum(["photo", "video"]),
   sizeBytes: z.number().int().positive(),
   durationSec: z.number().int().positive().optional(),
-  recipientId: z.string(),
   mimeType: z.string(),
 });
 
@@ -112,39 +303,38 @@ uniqsnapRoutes.post("/upload-auth", async (c) => {
     ? ["image/jpeg", "image/png", "image/webp"]
     : ["video/mp4", "video/webm"];
   if (!allowedMime.includes(d.mimeType)) throw Errors.validation("Unsupported mime type");
-  await assertSameUniversity(c.env, user.uid, d.recipientId);
+  await requireUniversityId(c.env, user);
 
-  // Daily send limit: count snaps already sent today by this user.
-  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-  const sent = await runSnapQuery(c.env, {
-    from: [{ collectionId: "uniqsnap" }],
-    where: {
-      compositeFilter: {
-        op: "AND",
-        filters: [
-          { fieldFilter: { field: { fieldPath: "senderId" }, op: "EQUAL", value: { stringValue: user.uid } } },
-          { fieldFilter: { field: { fieldPath: "createdAt" }, op: "GREATER_THAN_OR_EQUAL", value: { timestampValue: since } } },
-        ],
-      },
-    },
-  });
-  if (sent.length >= LIMITS.dailySendLimit) throw Errors.rateLimited("Daily UniqSnap send limit reached");
+  const timezone = getUniqSnapTimezone(c.env);
+  const window = resolveUniqSnapWindow(new Date(), timezone);
+  const remaining = await getWindowRemaining(c.env, user.uid, window.windowDate, window.key);
+  if (remaining <= 0) throw Errors.rateLimited("UniqSnap window limit reached (3 per window)");
 
   const snapId = crypto.randomUUID();
-  const extension = EXT_BY_MIME[d.mimeType];
+  const extension = EXT_BY_MIME[d.mimeType]!;
   // uploadKeys.ts validates `uniqsnap/{uid}/{uuid}.{ext}` and derives the
   // ephemeral bucket from that prefix. The old pending/ prefix was rejected.
   const key = `uniqsnap/${user.uid}/${snapId}.${extension}`;
   const url = await presignPut(c.env, "ephemeral", key, d.mimeType, 300);
+  const expiresAt = new Date(Date.now() + LIMITS.expiryHours * 3600 * 1000).toISOString();
 
-  return c.json({ data: { snapId, uploadUrl: url, key, expiresIn: 300 } });
+  return c.json({
+    data: {
+      snapId,
+      uploadUrl: url,
+      key,
+      expiresIn: 300,
+      windowKey: window.key,
+      windowDate: window.windowDate,
+      expiresAt,
+    },
+  });
 });
 
 // Create snap metadata after upload
 const createSnapSchema = z.object({
   snapId: z.string(),
   key: z.string(),
-  recipientId: z.string(),
   mediaType: z.enum(["photo", "video"]),
   sizeBytes: z.number().int().positive(),
   durationSec: z.number().int().optional(),
@@ -157,7 +347,6 @@ uniqsnapRoutes.post("/", async (c) => {
   const parsed = createSnapSchema.safeParse(body);
   if (!parsed.success) throw Errors.validation("Invalid snap", parsed.error.flatten());
   const d = parsed.data;
-  await assertSameUniversity(c.env, user.uid, d.recipientId);
 
   const keyInfo = parseUploadKey(d.key);
   if (!keyInfo || keyInfo.bucket !== "ephemeral" || keyInfo.uid !== user.uid) {
@@ -166,21 +355,39 @@ uniqsnapRoutes.post("/", async (c) => {
   const exists = await r2Bucket(c.env, "ephemeral").head(d.key);
   if (!exists) throw Errors.validation("Uploaded object not found");
 
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + LIMITS.unopenedExpiryHours * 3600 * 1000).toISOString();
+  const universityId = await requireUniversityId(c.env, user);
+  const profile = await getSenderProfile(c.env, user.uid, user.email);
+  const timezone = getUniqSnapTimezone(c.env);
+  const window = resolveUniqSnapWindow(new Date(), timezone);
+  const claimed = await claimWindowSlot(c.env, user.uid, window.windowDate, window.key);
+  if (!claimed) throw Errors.rateLimited("UniqSnap window limit reached (3 per window)");
+
+  const createdAtDate = new Date();
+  const now = createdAtDate.toISOString();
+  const expiresAt = new Date(
+    createdAtDate.getTime() + LIMITS.expiryHours * 3600 * 1000,
+  ).toISOString();
   const doc = {
     fields: {
       id: { stringValue: d.snapId },
       senderId: { stringValue: user.uid },
-      recipientId: { stringValue: d.recipientId },
+      universityId: { stringValue: universityId },
+      senderDisplayName: { stringValue: profile.displayName },
+      ...(profile.photoUrl ? { senderPhotoUrl: { stringValue: profile.photoUrl } } : {}),
+      audience: { stringValue: "university" },
       mediaType: { stringValue: d.mediaType },
       r2Key: { stringValue: d.key },
-      thumbnailKey: d.thumbnailKey ? { stringValue: d.thumbnailKey } : { nullValue: null },
+      ...(d.thumbnailKey ? { thumbnailKey: { stringValue: d.thumbnailKey } } : {}),
       sizeBytes: { integerValue: String(d.sizeBytes) },
-      durationSec: d.durationSec ? { integerValue: String(d.durationSec) } : { nullValue: null },
-      status: { stringValue: "sent" },
+      ...(d.durationSec ? { durationSec: { integerValue: String(d.durationSec) } } : {}),
+      status: { stringValue: "active" },
+      windowKey: { stringValue: window.key },
+      windowDate: { stringValue: window.windowDate },
+      windowStartAt: { timestampValue: window.windowStartAt },
+      windowEndAt: { timestampValue: window.windowEndAt },
       expiresAt: { timestampValue: expiresAt },
       deletionStatus: { stringValue: "none" },
+      viewCount: { integerValue: "0" },
       createdAt: { timestampValue: now },
       updatedAt: { timestampValue: now },
     },
@@ -189,114 +396,238 @@ uniqsnapRoutes.post("/", async (c) => {
     method: "POST",
     body: JSON.stringify({ fields: doc.fields }),
   });
-  if (!res.ok) throw Errors.internal("Failed to create snap");
+  if (!res.ok) {
+    await releaseWindowSlot(c.env, user.uid, window.windowDate, window.key);
+    throw res.status === 409
+      ? Errors.conflict("Snap already exists")
+      : Errors.internal("Failed to create snap");
+  }
 
-  return c.json({ data: { id: d.snapId, status: "sent", expiresAt } }, 201);
+  return c.json({
+    data: {
+      id: d.snapId,
+      status: "active",
+      expiresAt,
+      windowKey: window.key,
+      windowDate: window.windowDate,
+    },
+  }, 201);
 });
 
-// Inbox (recipient) - metadata only, no media URL
-uniqsnapRoutes.get("/inbox", async (c) => {
-  const user = c.get("user");
-  const rows = await runSnapQuery(c.env, {
-    from: [{ collectionId: "uniqsnap" }],
-    where: { fieldFilter: { field: { fieldPath: "recipientId" }, op: "EQUAL", value: { stringValue: user.uid } } },
-    orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
-    limit: 50,
-  });
+// ---------------------------------------------------------------------------
+// Feeds. Metadata only: r2Key and signed URLs never leave the Worker here.
+// ---------------------------------------------------------------------------
+
+interface FeedItem {
+  id: string;
+  senderId: string;
+  senderDisplayName: string;
+  senderPhotoUrl?: string;
+  mediaType: string;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+  windowKey: string;
+  windowDate: string;
+  viewedByMe: boolean;
+  isOwn: boolean;
+}
+
+function isLiveSnap(d: any, now: number): boolean {
+  const f = d?.fields ?? {};
+  if (f.status?.stringValue !== "active") return false;
+  if (f.deletionStatus?.stringValue === "deleted") return false;
+  const expiresAt = new Date(f.expiresAt?.timestampValue ?? 0).getTime();
+  return Boolean(expiresAt) && now < expiresAt;
+}
+
+function toFeedItem(d: any, uid: string, viewedByMe: boolean): FeedItem {
+  const f = d.fields ?? {};
+  const senderId = String(f.senderId?.stringValue ?? "");
+  const isOwn = senderId === uid;
+  const photoUrl = f.senderPhotoUrl?.stringValue;
+  return {
+    id: String(f.id?.stringValue ?? d.name?.split("/").pop() ?? ""),
+    senderId,
+    senderDisplayName: String(f.senderDisplayName?.stringValue ?? senderId),
+    ...(typeof photoUrl === "string" && photoUrl ? { senderPhotoUrl: photoUrl } : {}),
+    mediaType: String(f.mediaType?.stringValue ?? "photo"),
+    status: String(f.status?.stringValue ?? "active"),
+    createdAt: String(f.createdAt?.timestampValue ?? ""),
+    expiresAt: String(f.expiresAt?.timestampValue ?? ""),
+    windowKey: String(f.windowKey?.stringValue ?? ""),
+    windowDate: String(f.windowDate?.stringValue ?? ""),
+    viewedByMe: isOwn ? true : viewedByMe,
+    isOwn,
+  };
+}
+
+async function listFeed(
+  env: Env,
+  universityId: string,
+  uid: string,
+  options: { ownOnly?: boolean } = {},
+): Promise<FeedItem[]> {
+  const now = Date.now();
+  const rows = options.ownOnly
+    ? await runSnapQuery(env, {
+        from: [{ collectionId: "uniqsnap" }],
+        where: {
+          fieldFilter: { field: { fieldPath: "senderId" }, op: "EQUAL", value: { stringValue: uid } },
+        },
+        orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
+        limit: 50,
+      })
+    : await runSnapQuery(env, {
+        from: [{ collectionId: "uniqsnap" }],
+        where: {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              { fieldFilter: { field: { fieldPath: "universityId" }, op: "EQUAL", value: { stringValue: universityId } } },
+              { fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: { stringValue: "active" } } },
+            ],
+          },
+        },
+        orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
+        limit: 100,
+      });
+
   const docs = rows.filter((d) => {
-    const status = d.fields?.status?.stringValue;
-    return status === "sent" || status === "delivered" || status === "viewing";
+    if (!isLiveSnap(d, now)) return false;
+    if (options.ownOnly && d.fields?.senderId?.stringValue !== uid) return false;
+    if (!options.ownOnly && d.fields?.universityId?.stringValue !== universityId) return false;
+    return true;
   });
-  const safe = docs.map((d) => ({
-    id: d.fields?.id?.stringValue ?? d.name?.split("/").pop(),
-    senderId: d.fields?.senderId?.stringValue,
-    mediaType: d.fields?.mediaType?.stringValue,
-    status: d.fields?.status?.stringValue,
-    expiresAt: d.fields?.expiresAt?.timestampValue,
-    createdAt: d.fields?.createdAt?.timestampValue,
-  }));
-  return c.json({ data: safe });
-});
 
-// Sent snaps (metadata only) - powers recipient picker "recent" list.
+  // Batch-read deterministic per-viewer view docs. A failed read is treated as
+  // "not viewed" so one bad doc cannot hide the rest of the feed.
+  const viewFlags = await Promise.all(docs.map(async (d) => {
+    const snapId = String(d.fields?.id?.stringValue ?? d.name?.split("/").pop() ?? "");
+    if (!snapId || d.fields?.senderId?.stringValue === uid) return false;
+    const res = await privilegedFetch(
+      env,
+      `uniqsnap_views/${encodeURIComponent(`${snapId}_${uid}`)}`,
+    ).catch(() => null);
+    return Boolean(res?.ok);
+  }));
+
+  return docs.map((d, index) => toFeedItem(d, uid, viewFlags[index] ?? false));
+}
+
+async function feedHandler(c: any): Promise<Response> {
+  const user = c.get("user") as AuthedUser;
+  const universityId = user.universityId
+    ?? (await getSenderProfile(c.env, user.uid, user.email)).universityId;
+  if (!universityId) return c.json({ data: [] });
+  return c.json({ data: await listFeed(c.env, universityId, user.uid) });
+}
+
+uniqsnapRoutes.get("/feed", feedHandler);
+// Compatibility alias: older clients still call /inbox for the snap feed.
+uniqsnapRoutes.get("/inbox", feedHandler);
+
+// Sent metadata is kept for history only; it no longer powers recipient picking.
 uniqsnapRoutes.get("/sent", async (c) => {
   const user = c.get("user");
-  const rows = await runSnapQuery(c.env, {
-    from: [{ collectionId: "uniqsnap" }],
-    where: { fieldFilter: { field: { fieldPath: "senderId" }, op: "EQUAL", value: { stringValue: user.uid } } },
-    orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
-    limit: 30,
-  });
-  const seen = new Set<string>();
-  const data = rows.flatMap((d) => {
-    const recipientId = d.fields?.recipientId?.stringValue as string | undefined;
-    if (!recipientId || seen.has(recipientId)) return [];
-    seen.add(recipientId);
-    return [{
-      recipientId,
-      displayName: recipientId.substring(0, 8),
-      mediaType: d.fields?.mediaType?.stringValue,
-      createdAt: d.fields?.createdAt?.timestampValue,
-    }];
-  });
-  return c.json({ data });
+  const universityId = user.universityId
+    ?? (await getSenderProfile(c.env, user.uid, user.email)).universityId;
+  if (!universityId) return c.json({ data: [] });
+  return c.json({ data: await listFeed(c.env, universityId, user.uid, { ownOnly: true }) });
 });
 
-// Open snap (atomic claim) - returns short-lived viewing session + signed GET URL
+// Open snap (per-user one-time claim) - short-lived viewing session + signed GET URL
 uniqsnapRoutes.post("/:id/open", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
-
   const doc = await getSnap(c.env, id);
   const f = doc.fields ?? {};
-  if (f.recipientId?.stringValue !== user.uid) throw Errors.forbidden();
-  const status = f.status?.stringValue;
-  if (status === "viewed" || status === "deleted" || status === "expired") {
-    throw Errors.conflict("Snap already viewed or unavailable");
-  }
-  if (status === "viewing") throw Errors.conflict("Snap is being viewed");
+  const universityId = await requireUniversityId(c.env, user);
+  if (f.universityId?.stringValue !== universityId) throw Errors.forbidden();
+  if (f.status?.stringValue !== "active") throw Errors.conflict("Snap is not available");
   const expiresAt = new Date(f.expiresAt?.timestampValue ?? 0).getTime();
-  if (Date.now() > expiresAt || !expiresAt) {
-    await patchSnap(c.env, id, {
-      status: { stringValue: "expired" },
-      updatedAt: { timestampValue: new Date().toISOString() },
-    });
-    throw Errors.conflict("Snap expired");
-  }
+  if (!expiresAt || Date.now() >= expiresAt) throw Errors.conflict("Snap expired");
+  const key = f.r2Key?.stringValue as string | undefined;
+  if (!key) throw Errors.validation("Snap media is unavailable");
 
-  // Atomic claim: Firestore updateTime precondition prevents two concurrent
-  // viewers from both claiming a one-time snap.
+  const viewId = `${id}_${user.uid}`;
+  const existing = await privilegedFetch(
+    c.env,
+    `uniqsnap_views/${encodeURIComponent(viewId)}`,
+  );
+  if (existing.ok) throw Errors.conflict("Already viewed");
+
   const sessionId = crypto.randomUUID();
   const now = new Date().toISOString();
   const sessionExpires = new Date(Date.now() + LIMITS.viewingDurationSec * 1000).toISOString();
-  const uRes = await patchSnap(c.env, id, {
-    status: { stringValue: "viewing" },
-    updatedAt: { timestampValue: now },
-  }, doc.updateTime as string | undefined);
-  if (!uRes.ok) throw Errors.conflict("Snap was claimed by another viewer");
+  const senderId = String(f.senderId?.stringValue ?? "");
+
+  // Creating the deterministic view doc with a documentId is the atomic claim:
+  // a concurrent second open receives ALREADY_EXISTS and must not get a URL.
+  const claim = await privilegedFetch(
+    c.env,
+    `uniqsnap_views?documentId=${encodeURIComponent(viewId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: viewId },
+          snapId: { stringValue: id },
+          viewerId: { stringValue: user.uid },
+          senderId: { stringValue: senderId },
+          universityId: { stringValue: universityId },
+          viewedAt: { timestampValue: now },
+          sessionId: { stringValue: sessionId },
+          createdAt: { timestampValue: now },
+        },
+      }),
+    },
+  );
+  if (claim.status === 409) throw Errors.conflict("Already viewed");
+  if (!claim.ok) throw Errors.internal("Could not claim snap view");
 
   // `userId` is required by snap_view_sessions rules; recipientId stays for
   // existing Firestore listeners and moderation tooling.
-  const sessionDoc = {
-    id: { stringValue: sessionId },
-    snapId: { stringValue: id },
-    userId: { stringValue: user.uid },
-    recipientId: { stringValue: user.uid },
-    startedAt: { timestampValue: now },
-    expiresAt: { timestampValue: sessionExpires },
-    status: { stringValue: "active" },
-    createdAt: { timestampValue: now },
-  };
-  const sessionRes = await privilegedFetch(c.env, `snap_view_sessions?documentId=${encodeURIComponent(sessionId)}`, {
-    method: "POST",
-    body: JSON.stringify({ fields: sessionDoc }),
-  });
-  if (!sessionRes.ok) throw Errors.internal("Could not start viewing session");
+  const sessionRes = await privilegedFetch(
+    c.env,
+    `snap_view_sessions?documentId=${encodeURIComponent(sessionId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: sessionId },
+          snapId: { stringValue: id },
+          userId: { stringValue: user.uid },
+          recipientId: { stringValue: user.uid },
+          senderId: { stringValue: senderId },
+          universityId: { stringValue: universityId },
+          startedAt: { timestampValue: now },
+          expiresAt: { timestampValue: sessionExpires },
+          status: { stringValue: "active" },
+          createdAt: { timestampValue: now },
+        },
+      }),
+    },
+  );
+  if (!sessionRes.ok) {
+    await privilegedFetch(c.env, `uniqsnap_views/${encodeURIComponent(viewId)}`, {
+      method: "DELETE",
+    }).catch(() => undefined);
+    throw Errors.internal("Could not start viewing session");
+  }
 
-  const key = f.r2Key?.stringValue as string | undefined;
-  if (!key) throw Errors.validation("Snap media is unavailable");
+  const viewCount = Number(f.viewCount?.integerValue ?? 0) || 0;
+  await patchSnap(
+    c.env,
+    id,
+    {
+      viewCount: { integerValue: String(viewCount + 1) },
+      updatedAt: { timestampValue: now },
+    },
+    doc.updateTime as string | undefined,
+  ).catch(() => undefined);
+
   const viewUrl = await presignGet(c.env, "ephemeral", key, LIMITS.viewingDurationSec + 30);
-
   return c.json({
     data: {
       sessionId,
@@ -308,24 +639,28 @@ uniqsnapRoutes.post("/:id/open", async (c) => {
   });
 });
 
-// Client callback when viewing ends
+// Client callback when viewing ends. Media is NOT deleted and the snap stays
+// active for everyone else in the university.
 uniqsnapRoutes.post("/:id/view-end", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
   const sessionId = typeof body?.sessionId === "string" ? body.sessionId : "";
+  if (!sessionId) throw Errors.validation("sessionId required");
 
-  const doc = await getSnap(c.env, id);
-  if (doc.fields?.recipientId?.stringValue !== user.uid) throw Errors.forbidden();
+  const sessionRes = await privilegedFetch(
+    c.env,
+    `snap_view_sessions/${encodeURIComponent(sessionId)}`,
+  );
+  if (!sessionRes.ok) throw Errors.notFound("Viewing session not found");
+  const session = (await sessionRes.json()) as any;
+  const f = session.fields ?? {};
+  if (f.userId?.stringValue !== user.uid || f.snapId?.stringValue !== id) {
+    throw Errors.forbidden();
+  }
 
-  const now = new Date().toISOString();
-  await patchSnap(c.env, id, {
-    status: { stringValue: "viewed" },
-    viewedAt: { timestampValue: now },
-    updatedAt: { timestampValue: now },
-  });
-
-  if (sessionId) {
+  if (f.status?.stringValue !== "ended") {
+    const now = new Date().toISOString();
     await privilegedFetch(
       c.env,
       `snap_view_sessions/${encodeURIComponent(sessionId)}?updateMask.fieldPaths=status&updateMask.fieldPaths=endedAt`,
@@ -338,42 +673,20 @@ uniqsnapRoutes.post("/:id/view-end", async (c) => {
     );
   }
 
-  // Deletion is required for a true one-time view. Run it to completion in the
-  // background, with a durable deletion job as the retry path.
-  const key = doc.fields?.r2Key?.stringValue as string | undefined;
-  const thumb = doc.fields?.thumbnailKey?.stringValue as string | undefined;
-  const deletionJob = async () => {
-    try {
-      if (!key) throw new Error("Snap has no media key");
-      await deleteObject(c.env, "ephemeral", key);
-      if (thumb) await deleteObject(c.env, "ephemeral", thumb);
-      await patchSnap(c.env, id, {
-        deletionStatus: { stringValue: "deleted" },
-        updatedAt: { timestampValue: new Date().toISOString() },
-      });
-    } catch (e) {
-      console.error("Deletion failed", e);
-      await createDeletionJob(c.env, {
-        targetType: "uniqsnap",
-        targetId: id,
-        targetKey: key ?? "",
-        reason: "viewed",
-        ...(thumb ? { thumbnailKey: thumb } : {}),
-      });
-    }
-  };
-  c.executionCtx.waitUntil(deletionJob());
-
-  return c.json({ data: { id, status: "viewed" } });
+  return c.json({ data: { id, status: "active" } });
 });
 
-// Report abuse
+// Report abuse (same-university only)
 uniqsnapRoutes.post("/:id/report", async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
   const body = await c.req.json();
   const reason = body.reason as string;
   if (!reason) throw Errors.validation("reason required");
+  const snap = await getSnap(c.env, id);
+  const universityId = await requireUniversityId(c.env, user);
+  if (snap.fields?.universityId?.stringValue !== universityId) throw Errors.forbidden();
+
   const repId = crypto.randomUUID();
   const now = new Date().toISOString();
   const res = await privilegedFetch(c.env, `community_reports?documentId=${encodeURIComponent(repId)}`, {
@@ -384,6 +697,7 @@ uniqsnapRoutes.post("/:id/report", async (c) => {
         targetType: { stringValue: "uniqsnap" },
         targetId: { stringValue: id },
         reporterId: { stringValue: user.uid },
+        universityId: { stringValue: universityId },
         reason: { stringValue: reason },
         status: { stringValue: "pending" },
         createdAt: { timestampValue: now },

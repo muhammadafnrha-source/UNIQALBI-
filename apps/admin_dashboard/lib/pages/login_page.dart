@@ -44,7 +44,7 @@ class _AdminLoginPageState extends ConsumerState<AdminLoginPage> {
       await gate.refresh();
       if (!mounted) return;
       if (gate.session.isAdmin) {
-        context.go('/overview');
+        context.go(landingFor(gate.session.role));
       } else {
         await gate.signOut();
         if (mounted) setState(() => _error = 'This account does not have Admin Dashboard access.');

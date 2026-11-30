@@ -29,6 +29,7 @@ import { adminBannerRoutes } from "../routes/adminContent";
 import { adminListingRoutes } from "../routes/adminListings";
 import { adminModerationRoutes, adminUniqSnapActionRoutes } from "../routes/adminModeration";
 import { adminProviderRoutes } from "../routes/adminProviders";
+import { adminOrdersAdminRoutes } from "../routes/adminOrdersAdmins";
 import { adminRoleRoutes } from "../routes/adminRoles";
 import type { Env } from "../types";
 
@@ -51,6 +52,7 @@ app.onError((err, c) => {
 });
 app.route("/banners", adminBannerRoutes as any);
 app.route("/listings", adminListingRoutes as any);
+app.route("/orders-admins", adminOrdersAdminRoutes as any);
 app.route("/moderation", adminModerationRoutes as any);
 app.route("/providers", adminProviderRoutes as any);
 app.route("/roles", adminRoleRoutes as any);
@@ -260,5 +262,100 @@ describe("Admin Dashboard Worker contract", () => {
       ...(auditMutation as any).mock.calls,
     ]);
     expect(serializedWrites).not.toContain(temporaryPassword);
+  });
+
+  it("creates an orders admin with scoped claims and returns the password once", async () => {
+    (listDocuments as any).mockImplementation(async (_env: unknown, path: string) =>
+      path.startsWith("universities") ? [{ id: "uni-a", status: "active" }] : [],
+    );
+    const temporaryPassword = "OrdersPass123!";
+    const res = await app.request("/orders-admins", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Role": "super_admin" },
+      body: JSON.stringify({
+        email: "orders@example.com",
+        displayName: "Orders Admin",
+        universityId: "uni-a",
+        temporaryPassword,
+      }),
+    }, env);
+    expect(res.status).toBe(201);
+    const data = ((await res.json()) as any).data;
+    expect(data).toMatchObject({
+      uid: "new-provider",
+      role: "orders_admin",
+      universityId: "uni-a",
+      status: "active",
+      temporaryPassword,
+    });
+    expect((setCustomClaims as any).mock.calls[0][2]).toEqual({
+      role: "orders_admin",
+      universityId: "uni-a",
+      permissions: [],
+      status: "active",
+    });
+    expect((createDocument as any).mock.calls[0][3]).toMatchObject({
+      role: "orders_admin",
+      universityId: "uni-a",
+      permissions: [],
+      status: "active",
+    });
+    const serializedWrites = JSON.stringify([
+      ...(createDocument as any).mock.calls,
+      ...(patchDocument as any).mock.calls,
+      ...(auditMutation as any).mock.calls,
+    ]);
+    expect(serializedWrites).not.toContain(temporaryPassword);
+  });
+
+  it("mints a temporary password when orders admin creation omits one", async () => {
+    (listDocuments as any).mockImplementation(async (_env: unknown, path: string) =>
+      path.startsWith("universities") ? [{ id: "uni-a", status: "active" }] : [],
+    );
+    const res = await app.request("/orders-admins", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Role": "super_admin" },
+      body: JSON.stringify({
+        email: "orders2@example.com",
+        displayName: "Orders Admin Two",
+        universityId: "uni-a",
+      }),
+    }, env);
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as any).data.temporaryPassword.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("supports orders admin status changes and password resets", async () => {
+    (getDocument as any).mockResolvedValue({
+      id: "oa1", uid: "oa1", role: "orders_admin", universityId: "uni-a", status: "active", permissions: [],
+    });
+    const patched = await app.request("/orders-admins/oa1", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Role": "super_admin" },
+      body: JSON.stringify({ status: "disabled" }),
+    }, env);
+    expect(patched.status).toBe(200);
+    expect((disableAuthUser as any).mock.calls[0]).toEqual([env, "oa1"]);
+    expect((setCustomClaims as any).mock.calls[0][2]).toMatchObject({
+      role: "orders_admin", status: "disabled", universityId: "uni-a",
+    });
+
+    const reset = await app.request("/orders-admins/oa1/reset-password", {
+      method: "POST",
+      headers: { "X-Role": "super_admin" },
+    }, env);
+    expect(reset.status).toBe(200);
+    const password = ((await reset.json()) as any).data.temporaryPassword;
+    expect((resetAuthPassword as any).mock.calls[0][2]).toBe(password);
+  });
+
+  it("denies orders_admin access to non-order admin modules", async () => {
+    const listings = await app.request("/listings", {}, env,);
+    // The previous request used the default platform_admin role; now restrict it.
+    const denied = await app.request("/listings", {
+      headers: { "X-Role": "orders_admin" },
+    }, env);
+    expect(listings.status).toBe(200);
+    expect(denied.status).toBe(403);
   });
 });

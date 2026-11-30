@@ -8,6 +8,7 @@ import 'package:uniqalbi_shared_models/shared_models.dart';
 
 import '../../services/cart_service.dart';
 import '../../services/realtime_providers.dart';
+import 'food_list_screen.dart';
 
 class FoodDetailScreen extends ConsumerStatefulWidget {
   final String id;
@@ -67,8 +68,7 @@ class _FoodDetailScreenState extends ConsumerState<FoodDetailScreen> {
         const SizedBox(height: 16),
         Text(item.title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        Text('${item.currency} ${(item.priceMinor / 100).toStringAsFixed(2)}',
-            style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.w700, fontSize: 18)),
+        FoodPriceLabel(listing: item),
         const SizedBox(height: 8),
         Text(item.description.isEmpty ? 'No description provided.' : item.description,
             style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),

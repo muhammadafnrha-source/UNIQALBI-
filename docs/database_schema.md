@@ -8,7 +8,7 @@ All collections live in Firestore. Monetary values stored as integer minor units
 ```
 {
   id, email, displayName, photoUrl, phone,
-  role: "student" | "super_admin" | ...,
+  role: "student" | "provider" | "orders_admin" | "super_admin" | ...,
   universityId, campusId, facultyId, departmentId, degreeProgrammeId,
   studentId, academicYear,
   address, emergencyContact,
@@ -90,9 +90,14 @@ user_roles (subcollection or array on user): { userId, roleId, universityId, ass
 
 ### food_orders
 ```
-{ id, universityId, studentId, vendorId, items[{foodItemId,name,qty,priceMinor,addons}],
+{ id, universityId, studentId, vendorId, serviceKey: "food", categoryId?,
+  items[{ foodItemId, name, quantity, variationId?, addonIds[], specialInstructions?,
+          originalPriceMinor, offerPriceMinor?, unitPriceMinor, lineTotalMinor }],
   subtotalMinor, chargesMinor, discountMinor, totalMinor, currency, status, paymentStatus, paymentMethod,
-  collectionPointId?, deliveryAddress?, scheduledAt?, pricingSnapshot{}, notes, createdAt, updatedAt }
+  collectionPointId?, deliveryAddress?, scheduledAt?, pricingSnapshot{
+    computedAt, currency, items[], subtotalMinor, chargesMinor, discountMinor, totalMinor
+  }, notes, createdAt, updatedAt,
+  archivedAt?, archivedBy?, hiddenForAdmin?, hiddenForProvider? }
 ```
 
 ### collection_points
@@ -188,14 +193,18 @@ user_roles (subcollection or array on user): { userId, roleId, universityId, ass
 
 ### community_posts
 ```
-{ id, authorId, universityId?, scope ("university"|"global"), type ("text"|"image"|"video"|"poll"),
+{ id, authorId, authorDisplayName, authorPhotoUrl?, universityId?,
+  scope ("university"|"global"), type ("text"|"image"|"video"|"poll"),
   content, mediaUrls[], hashtags[], mentions[], likeCount, commentCount, status, pinned, createdAt, updatedAt }
 ```
 
 ### community_comments
 ```
-{ id, postId, parentId?, authorId, content, likeCount, status, createdAt, updatedAt }
+{ id, postId, parentId?, authorId, authorDisplayName, authorPhotoUrl?,
+  content, likeCount, status, createdAt, updatedAt }
 ```
+`authorDisplayName`/`authorPhotoUrl` are Worker-resolved from `users/{authorId}`
+and never accepted from client request bodies; `PATCH /api/me` refreshes them.
 
 ### community_reports
 ```
@@ -324,6 +333,18 @@ Composite indexes (see firebase/firestore.indexes.json) for common queries:
 - job_listings: (universityId, status, createdAt desc)
 - accommodation_listings: (universityId, status, priceMinor asc)
 
+The unified admin/provider order APIs query each order collection with
+equality-only filters (`universityId`, optional `status`/`categoryId`) and sort
+the combined result in memory. They therefore need **no new composite index**;
+Firestore can serve those AND-equality filters from single-field indexes.
+Do not add orderBy to those Worker queries without first deploying composite
+indexes of the form `(universityId, status, createdAt desc)` (and
+`(universityId, categoryId, createdAt desc)` when sorting server-side) for
+`transport_bookings`, `accommodation_requests`, `medical_appointments`, and
+`job_applications`; `food_orders` already has the first form above. Provider
+ownership checks are also applied in memory, so no provider/tenant compound
+index is required.
+
 ## v2 Platform Collections (source of truth)
 
 ### food_categories
@@ -336,10 +357,14 @@ Exactly five seeded categories; there is deliberately no `All` category. Public 
 ### service_listings
 ```
 { id, serviceKey, providerId, vendorId, universityId, categoryId,
-  title, description, imageUrl, priceMinor, currency, available,
+  title, description, imageUrl, originalPriceMinor, offerPriceMinor?, priceMinor,
+  currency, available,
+  ingredients[], allergens[], variations[], addons[], stock?, prepTimeMinutes?, mealSchedule?,
   approvalStatus: "pending"|"approved"|"rejected"|"disabled"|"removed",
   status, createdBy, updatedBy, createdAt, updatedAt }
 ```
+`priceMinor = offerPriceMinor ?? originalPriceMinor` is server-derived; the
+client never supplies `universityId` on provider creation.
 Unified listing collection for every service category. Student visibility gate:
 `approvalStatus == approved`, `available == true`, university match. Public read
 only in that state; all writes go through the Worker. Provider edits reset
@@ -364,6 +389,18 @@ Worker-only writes.
 Provider sign-in requires role `provider` in claims **and** `users/{uid}`,
 matching university, and an active + approved profile. Owner/admin read,
 Worker-only writes.
+
+### Unified order summaries
+The admin/provider order APIs project the following shape from the five order
+collections (`food_orders`, `transport_bookings`, `accommodation_requests`,
+`medical_appointments`, `job_applications`):
+```
+{ id, collection, serviceKey, universityId, categoryId?, vendorId?, providerId?,
+  studentId?, status, totalMinor, currency, itemCount, createdAt, archivedAt? }
+```
+`serviceKey` is derived from the collection when not stored on the record.
+Archive is soft: `archivedAt`, `archivedBy`, `hiddenForAdmin`/`hiddenForProvider`,
+and `updatedAt` are written; records are never hard deleted by these endpoints.
 
 ### notification_preferences
 ```

@@ -20,6 +20,9 @@ const roleOperationsManager = 'operations_manager';
 const roleFinanceManager = 'finance_manager';
 const roleContentModerator = 'content_moderator';
 const roleCustomerSupportAgent = 'customer_support_agent';
+/// Orders staff may only use the unified orders screen; never admin content,
+/// configuration or other modules.
+const roleOrdersAdmin = 'orders_admin';
 
 const allUserRoles = <String>{
   roleStudent,
@@ -31,9 +34,24 @@ const allUserRoles = <String>{
   roleFinanceManager,
   roleContentModerator,
   roleCustomerSupportAgent,
+  roleOrdersAdmin,
 };
 
+/// Roles allowed into the Admin Dashboard shell. Includes orders staff so the
+/// shared gate accepts their session; route-level checks remain strict.
 const adminRoles = <String>{
+  roleSuperAdmin,
+  rolePlatformAdmin,
+  roleUniversityAdmin,
+  roleOperationsManager,
+  roleFinanceManager,
+  roleContentModerator,
+  roleCustomerSupportAgent,
+  roleOrdersAdmin,
+};
+
+/// Admin roles other than orders staff (used for the shared overview page).
+const dashboardAdminRoles = <String>{
   roleSuperAdmin,
   rolePlatformAdmin,
   roleUniversityAdmin,
@@ -44,6 +62,7 @@ const adminRoles = <String>{
 };
 
 const superAdminRoles = <String>{roleSuperAdmin};
+const ordersAdminRoles = <String>{roleOrdersAdmin};
 const platformAdminRoles = <String>{roleSuperAdmin, rolePlatformAdmin};
 const contentRoles = <String>{
   roleSuperAdmin,
@@ -64,9 +83,16 @@ class AdminSession {
   final User? user;
   final String? role;
   final String? status;
+  final String? universityId;
   final bool resolving;
 
-  const AdminSession({this.user, this.role, this.status, this.resolving = false});
+  const AdminSession({
+    this.user,
+    this.role,
+    this.status,
+    this.universityId,
+    this.resolving = false,
+  });
 
   bool get isAuthenticated => user != null;
   bool get isAdmin =>
@@ -87,7 +113,7 @@ class AdminNavItem {
 }
 
 const adminNavigation = <AdminNavItem>[
-  AdminNavItem('/overview', Icons.dashboard, 'Overview', adminRoles),
+  AdminNavItem('/overview', Icons.dashboard, 'Overview', dashboardAdminRoles),
   AdminNavItem('/universities', Icons.school, 'Universities', platformAdminRoles),
   AdminNavItem('/structure', Icons.account_tree, 'Campuses & Faculties', {
     roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin,
@@ -102,9 +128,15 @@ const adminNavigation = <AdminNavItem>[
   AdminNavItem('/listings', Icons.storefront, 'Listings Review', contentRoles),
   AdminNavItem('/banners', Icons.view_carousel, 'Banners', contentRoles),
   AdminNavItem('/announcements', Icons.campaign, 'Announcements', contentRoles),
-  AdminNavItem('/food/orders', Icons.receipt_long, 'Food Orders', {
-    roleSuperAdmin, rolePlatformAdmin, roleUniversityAdmin, roleOperationsManager, roleFinanceManager,
+  AdminNavItem('/food/orders', Icons.receipt_long, 'Orders', {
+    roleSuperAdmin,
+    rolePlatformAdmin,
+    roleUniversityAdmin,
+    roleOperationsManager,
+    roleFinanceManager,
+    roleOrdersAdmin,
   }),
+  AdminNavItem('/orders-admins', Icons.people_alt_outlined, 'Orders Admins', superAdminRoles),
   AdminNavItem('/pricing', Icons.local_offer, 'Pricing & Coupons', {
     roleSuperAdmin, rolePlatformAdmin, roleFinanceManager,
   }),
@@ -127,10 +159,19 @@ const adminNavigation = <AdminNavItem>[
 List<AdminNavItem> navigationFor(String? role) =>
     role == null ? const [] : adminNavigation.where((n) => n.roles.contains(role)).toList();
 
+/// Orders staff land directly on their only permitted screen. Everyone else
+/// starts at the dashboard; keeping this in one place prevents login/router
+/// redirect loops for scoped roles.
+String landingFor(String? role) =>
+    role == roleOrdersAdmin ? '/food/orders' : '/overview';
+
 bool canAccessRoute(String? role, String location) {
   if (role == null || !adminRoles.contains(role)) return false;
-  if (location == '/unauthorized' || location == '/checking' || location == '/login') return true;
   final path = location.split('?').first;
+  const publicPaths = <String>{'/unauthorized', '/checking', '/login'};
+  if (publicPaths.contains(path)) return true;
+  // Orders staff are intentionally restricted to the unified orders screen.
+  if (role == roleOrdersAdmin) return path == '/food/orders';
   for (final item in adminNavigation) {
     if (path == item.path || path.startsWith('${item.path}/')) {
       return item.roles.contains(role);
@@ -147,7 +188,9 @@ bool canAssignRole(String? actorRole, String targetRole) {
   return actorRole == roleSuperAdmin;
 }
 
-bool isPrivilegedRole(String role) => adminRoles.contains(role);
+/// Privileged roles are the university-scoped admin roles. Orders staff are
+/// deliberately not privileged even though the gate admits them.
+bool isPrivilegedRole(String role) => dashboardAdminRoles.contains(role);
 
 
 class AdminAuthGate extends ChangeNotifier {
@@ -182,8 +225,12 @@ class AdminAuthGate extends ChangeNotifier {
     try {
       final token = await user.getIdTokenResult();
       final claims = token.claims ?? const <String, dynamic>{};
+      // Token claims are authoritative; the user document is only a fallback
+      // for accounts whose claims have not been provisioned yet.
       String? role = claims['role'] as String?;
-      String? status;
+      String? status = claims['status'] as String?;
+      String? universityId = (claims['universityId'] as String?)?.trim();
+      if (universityId?.isEmpty ?? true) universityId = null;
       try {
         final doc = await FirebaseFirestore.instance
             .collection('users')
@@ -191,14 +238,20 @@ class AdminAuthGate extends ChangeNotifier {
             .get(const GetOptions(source: Source.serverAndCache));
         final data = doc.data();
         if (data != null) {
-          role = data['role'] as String? ?? role;
-          status = data['status'] as String?;
+          role ??= data['role'] as String?;
+          status ??= data['status'] as String?;
+          universityId ??= data['universityId'] as String?;
         }
       } catch (_) {
         // Token claims are the fallback if the user document is unavailable.
       }
       if (generation != _generation) return;
-      _setSession(AdminSession(user: user, role: role, status: status));
+      _setSession(AdminSession(
+        user: user,
+        role: role,
+        status: status,
+        universityId: universityId,
+      ));
     } catch (_) {
       if (generation != _generation) return;
       _setSession(AdminSession(user: user, role: null));

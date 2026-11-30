@@ -16,23 +16,28 @@ import 'services/sync_service.dart';
 import 'features/university/university_providers.dart';
 import 'utils/app_helpers.dart';
 
+// Theme construction is relatively expensive; build it once, not per frame.
+final ThemeData _lightTheme = AppTheme.light();
+final ThemeData _darkTheme = AppTheme.dark();
+
+/// Called from `main()` before `runApp()` so any build exception has a visible
+/// branded error state instead of Flutter's grey/blank screen.
+void installGlobalErrorBuilder() {
+  ErrorWidget.builder = _globalErrorBuilder;
+}
+
 class UniQalbiApp extends ConsumerWidget {
   const UniQalbiApp({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Any uncaught build/layout exception renders a visible red error state
-    // instead of Flutter's grey error screen (or an apparently blank page).
-    ErrorWidget.builder = _globalErrorBuilder;
     final router = ref.watch(appRouterProvider);
     final themeMode = ref.watch(themeModeProvider);
-    // Start background replay of writes that were queued while offline.
-    ref.watch(syncServiceProvider);
     return MaterialApp.router(
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
       themeMode: themeMode,
       routerConfig: router,
       builder: (context, child) => NotificationBootstrap(
@@ -67,8 +72,9 @@ Widget _globalErrorBuilder(FlutterErrorDetails details) {
   );
 }
 
-/// Wires FCM topic selection and notification opens to GoRouter. Kept as a
-/// widget so streams are cancelled with the app lifecycle.
+/// Wires notification opens to GoRouter. Expensive startup work is deferred
+/// until after the first frame; topic changes follow the user document
+/// directly, so the whole university catalog is never awaited here.
 class NotificationBootstrap extends ConsumerStatefulWidget {
   const NotificationBootstrap({super.key, required this.router, required this.child});
 
@@ -82,12 +88,13 @@ class NotificationBootstrap extends ConsumerStatefulWidget {
 class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
   StreamSubscription<Map<String, dynamic>>? _opened;
   StreamSubscription<RemoteMessage>? _foreground;
+  String? _lastUniversityTopic;
+  bool _topicInitialized = false;
 
   @override
   void initState() {
     super.initState();
     final service = ref.read(notificationServiceProvider);
-    unawaited(service.init());
     _opened = service.opened.listen((data) {
       final resolved = notificationRoute(data);
       widget.router.go(resolved['route']!);
@@ -98,16 +105,30 @@ class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
       final body = message.notification?.body ?? '';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$title: $body')));
     });
-    final university = ref.read(selectedUniversityProvider).value;
-    unawaited(service.setUniversityTopic(university?.id));
+
+    // Permission prompts, local notification setup and offline replay must
+    // never delay the first Flutter frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_startDeferredServices());
+    });
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // Auth can resolve after the first frame; keep the topic in sync either way.
-    final university = ref.read(selectedUniversityProvider).value;
-    unawaited(ref.read(notificationServiceProvider).setUniversityTopic(university?.id));
+  Future<void> _startDeferredServices() async {
+    ref.read(syncServiceProvider);
+    await ref.read(notificationServiceProvider).init();
+    if (!mounted) return;
+    _syncUniversityTopic(
+      ref.read(currentUserDocProvider).value?.data()?['universityId'] as String?,
+    );
+  }
+
+  /// One topic update per actual value change; no duplicate calls from
+  /// `initState`, `didChangeDependencies` and multiple provider listeners.
+  void _syncUniversityTopic(String? universityId) {
+    if (_topicInitialized && universityId == _lastUniversityTopic) return;
+    _topicInitialized = true;
+    _lastUniversityTopic = universityId;
+    unawaited(ref.read(notificationServiceProvider).setUniversityTopic(universityId));
   }
 
   @override
@@ -120,20 +141,26 @@ class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
   @override
   Widget build(BuildContext context) {
     final uid = ref.watch(authUidProvider);
-    ref.listen(selectedUniversityProvider, (_, next) {
-      unawaited(ref.read(notificationServiceProvider).setUniversityTopic(next.value?.id));
-    });
-    ref.listen(authUidProvider, (previous, next) {
-      if (previous?.value != null && next.value == null) {
-        unawaited(ref.read(notificationServiceProvider).setUniversityTopic(null));
+    ref.listen(currentUserDocProvider, (_, next) {
+      if (next.hasValue) {
+        _syncUniversityTopic(next.value?.data()?['universityId'] as String?);
       }
     });
-    if (uid.isLoading) {
-      return Stack(
-        children: [widget.child, const ColoredBox(color: Color(0x22FFFFFF), child: Center(child: CircularProgressIndicator()))],
-      );
-    }
-    return widget.child;
+
+    return Stack(
+      children: [
+        widget.child,
+        if (uid.isLoading)
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 24,
+            child: Center(
+              child: BrandedProgress(message: 'Restoring your session…'),
+            ),
+          ),
+      ],
+    );
   }
 }
 

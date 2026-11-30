@@ -131,6 +131,119 @@ void main() {
       );
     });
 
+    test('getOrders sends unified filters and parses order summaries', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <dynamic>[
+          <String, dynamic>{
+            'id': 'order-1',
+            'collection': 'food_orders',
+            'serviceKey': 'food',
+            'universityId': 'uni-a',
+            'status': 'completed',
+            'totalMinor': 1250,
+            'currency': 'LKR',
+            'itemCount': 2,
+          },
+        ],
+        'meta': <String, dynamic>{'universityId': 'uni-a'},
+      });
+
+      final orders = await api.getOrders(
+        serviceKey: 'food',
+        universityId: 'uni-a',
+        status: 'completed',
+        categoryId: 'lunch',
+      );
+
+      expect(orders.single['id'], 'order-1');
+      expect(orders.single['totalMinor'], 1250);
+      final request = adapter.requests.single;
+      expect(request.method, 'GET');
+      expect(request.path, '/admin/orders');
+      expect(
+        request.queryParameters,
+        equals(<String, dynamic>{
+          'serviceKey': 'food',
+          'universityId': 'uni-a',
+          'status': 'completed',
+          'categoryId': 'lunch',
+          'limit': 100,
+        }),
+      );
+    });
+
+    test('order status and archive use the audited Worker endpoints', () async {
+      adapter.enqueueJson(<String, dynamic>{'data': <String, dynamic>{'id': 'order-1'}});
+      await api.updateOrderStatus('food_orders', 'order-1', 'completed');
+      var request = adapter.requests.single;
+      expect(request.method, 'PATCH');
+      expect(request.path, '/admin/orders/food_orders/order-1/status');
+      expect(request.data, equals(<String, dynamic>{'status': 'completed'}));
+
+      adapter.enqueueJson(<String, dynamic>{});
+      await api.archiveOrder('transport_orders', 'order 2');
+      request = adapter.requests.last;
+      expect(request.method, 'POST');
+      expect(request.path, '/admin/orders/transport_orders/order%202/archive');
+    });
+
+    test('createOrdersAdmin omits empty password and returns minted credential', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{
+          'uid': 'oa-1',
+          'email': 'orders@example.test',
+          'role': 'orders_admin',
+          'universityId': 'uni-a',
+          'temporaryPassword': 'Minted123!',
+        },
+      });
+
+      final result = await api.createOrdersAdmin(
+        email: 'orders@example.test',
+        displayName: 'Orders One',
+        universityId: 'uni-a',
+        temporaryPassword: '',
+      );
+
+      expect(result['temporaryPassword'], 'Minted123!');
+      final request = adapter.requests.single;
+      expect(request.path, '/admin/orders-admins');
+      expect(request.data, equals(<String, dynamic>{
+        'email': 'orders@example.test',
+        'displayName': 'Orders One',
+        'universityId': 'uni-a',
+      }));
+    });
+
+    test('orders admins list, status and password reset use typed endpoints', () async {
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <dynamic>[
+          <String, dynamic>{'uid': 'oa-1', 'role': 'orders_admin', 'status': 'active'},
+        ],
+      });
+      final admins = await api.listOrdersAdmins(universityId: 'uni-a', status: 'active');
+      expect(admins.single['uid'], 'oa-1');
+      expect(adapter.requests.single.path, '/admin/orders-admins');
+      expect(
+        adapter.requests.single.queryParameters,
+        equals(<String, dynamic>{'universityId': 'uni-a', 'status': 'active'}),
+      );
+
+      adapter.enqueueJson(<String, dynamic>{'data': <String, dynamic>{'uid': 'oa-1'}});
+      await api.setOrdersAdminStatus('oa-1', 'suspended');
+      expect(adapter.requests.last.method, 'PATCH');
+      expect(adapter.requests.last.path, '/admin/orders-admins/oa-1');
+      expect(adapter.requests.last.data, equals(<String, dynamic>{'status': 'suspended'}));
+
+      adapter.enqueueJson(<String, dynamic>{
+        'data': <String, dynamic>{'temporaryPassword': 'Reset123!'},
+      });
+      final reset = await api.resetOrdersAdminPassword('oa-1');
+      expect(reset['temporaryPassword'], 'Reset123!');
+      expect(adapter.requests.last.method, 'POST');
+      expect(adapter.requests.last.path, '/admin/orders-admins/oa-1/reset-password');
+    });
+
     test('getConfig unwraps Worker values and scopes by university', () async {
       adapter.enqueueJson(<String, dynamic>{
         'data': <String, dynamic>{
@@ -359,6 +472,7 @@ void main() {
         'finance_manager',
         'content_moderator',
         'customer_support_agent',
+        'orders_admin',
       }));
     });
 

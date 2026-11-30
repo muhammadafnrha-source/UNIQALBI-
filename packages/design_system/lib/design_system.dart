@@ -9,5 +9,7 @@ export 'src/widgets/shimmer_box.dart';
 export 'src/widgets/empty_state.dart';
 export 'src/widgets/loading_state.dart';
 export 'src/widgets/error_state.dart';
+export 'src/widgets/uniqalbi_logo.dart';
+export 'src/widgets/startup_gate.dart';
 export 'src/responsive/breakpoints.dart';
 export 'src/responsive/adaptive_scaffold.dart';

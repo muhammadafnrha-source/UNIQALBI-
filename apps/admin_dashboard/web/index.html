@@ -1,17 +1,67 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="UniQalbi Admin Dashboard">
-  <title>UniQalbi Admin</title>
+  <meta name="theme-color" content="#FF6B00">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="UniQalbi Admin">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png">
   <link rel="manifest" href="manifest.json">
+  <title>UniQalbi Admin</title>
+  <style>
+    /* Painted from the first HTML bytes: no white flash while Flutter boots. */
+    html, body { margin: 0; height: 100%; background: #FFF6EF; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    #uniqalbi-boot-splash {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 50% 38%, #FFFBF7 0%, #FFF6EF 48%, #FFE7D2 100%);
+      color: #2B1A10;
+      z-index: 9999;
+      transition: opacity .18s ease-out;
+    }
+    #uniqalbi-boot-splash.is-hidden { opacity: 0; pointer-events: none; }
+    .boot-card { display: flex; flex-direction: column; align-items: center; padding: 24px; text-align: center; }
+    .boot-logo {
+      width: 96px; height: 96px; border-radius: 22px; object-fit: cover;
+      box-shadow: 0 12px 32px rgba(255, 107, 0, .28);
+      border: 3px solid #FFFFFF;
+    }
+    .boot-name { margin-top: 20px; font-size: 30px; font-weight: 800; letter-spacing: -.5px; color: #FF6B00; }
+    .boot-subtitle { margin-top: 6px; font-size: 13px; color: #7A5B4B; }
+    .boot-track {
+      margin-top: 28px; width: 148px; height: 4px; border-radius: 999px;
+      background: rgba(255, 107, 0, .18); overflow: hidden;
+    }
+    .boot-track > span {
+      display: block; width: 45%; height: 100%; border-radius: inherit;
+      background: linear-gradient(90deg, #FF6B00, #FFB067, #FF6B00);
+      animation: uniqalbi-slide 1.35s ease-in-out infinite;
+    }
+    .boot-status { margin-top: 12px; min-height: 16px; font-size: 12px; color: #7A5B4B; }
+    @keyframes uniqalbi-slide { from { transform: translateX(-110%); } to { transform: translateX(245%); } }
+    @media (prefers-reduced-motion: reduce) { .boot-track > span { animation: none; width: 100%; } }
+  </style>
 </head>
 <body>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <div id="uniqalbi-boot-splash" role="status" aria-live="polite">
+    <div class="boot-card">
+      <img class="boot-logo" src="data:image/png;base64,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" alt="UniQalbi logo" width="96" height="96">
+      <div class="boot-name">UniQalbi</div>
+      <div class="boot-subtitle">Administration Dashboard</div>
+      <div class="boot-track"><span></span></div>
+      <div class="boot-status" id="uniqalbi-boot-status">Starting UniQalbi...</div>
+    </div>
+  </div>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

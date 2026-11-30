@@ -100,17 +100,24 @@ async function fetchOrderItem(env: Env, id: string): Promise<any> {
 }
 
 /** True when the caller owns the vendor attached to an order. */
-async function isVendorOwner(env: Env, uid: string, order: any): Promise<boolean> {
-  const f = order?.fields ?? {};
-  if (f.providerId?.stringValue === uid) return true;
-  const vendorId = f.vendorId?.stringValue as string | undefined;
+export async function isVendorOwner(env: Env, uid: string, order: any): Promise<boolean> {
+  // Accepts both raw Firestore docs (`fields`) and parsed Worker docs.
+  const f = order?.fields ?? order ?? {};
+  const field = (value: unknown) =>
+    typeof value === "object" && value !== null && "stringValue" in value
+      ? String((value as any).stringValue)
+      : typeof value === "string"
+        ? value
+        : undefined;
+  if (field(f.providerId) === uid) return true;
+  const vendorId = field(f.vendorId);
   if (!vendorId) return false;
   const res = await privilegedFetch(env, `vendors/${encodeURIComponent(vendorId)}`);
   if (!res.ok) return false;
   const vendor = (await res.json()) as any;
   return (
-    vendor.fields?.userId?.stringValue === uid ||
-    vendor.fields?.providerId?.stringValue === uid
+    field(vendor.fields?.userId) === uid ||
+    field(vendor.fields?.providerId) === uid
   );
 }
 
@@ -135,6 +142,10 @@ const orderSchema = z.object({
 
 foodRoutes.post("/orders", async (c) => {
   const user = c.get("user");
+  // Orders are placed by students or on their behalf by providers only.
+  if (user.role !== "student" && user.role !== "provider") {
+    throw Errors.forbidden("Only students and providers may create orders");
+  }
   const body = await c.req.json();
   const parsed = orderSchema.safeParse(body);
   if (!parsed.success) throw Errors.validation("Invalid order", parsed.error.flatten());
@@ -145,6 +156,7 @@ foodRoutes.post("/orders", async (c) => {
   const itemDocs = await Promise.all(data.items.map((it) => fetchOrderItem(c.env, it.foodItemId)));
   // Build price map
   let subtotalMinor = 0;
+  let orderCategoryId: string | null = null;
   const orderItems: any[] = [];
   for (let i = 0; i < data.items.length; i++) {
     const it = data.items[i]!;
@@ -152,18 +164,33 @@ foodRoutes.post("/orders", async (c) => {
     if (!doc?.fields) throw Errors.notFound(`Food item ${it.foodItemId} not found`);
     const f = doc.fields;
     if (f.status?.stringValue !== "active") throw Errors.validation(`Item unavailable: ${it.foodItemId}`);
-    const priceMinor = parseInt(f.priceMinor?.integerValue ?? "0", 10);
-    const promo = f.promoPriceMinor?.integerValue ? parseInt(f.promoPriceMinor.integerValue, 10) : null;
-    const unit = promo ?? priceMinor;
+    if (i === 0 && f.categoryId?.stringValue) orderCategoryId = String(f.categoryId.stringValue);
+    // v2 service_listings use original/offer; legacy food_items use price/promo.
+    const originalPriceMinor = parseInt(
+      f.originalPriceMinor?.integerValue ?? f.priceMinor?.integerValue ?? "0", 10,
+    );
+    const offerMinor = f.offerPriceMinor?.integerValue
+      ? parseInt(f.offerPriceMinor.integerValue, 10)
+      : f.promoPriceMinor?.integerValue
+        ? parseInt(f.promoPriceMinor.integerValue, 10)
+        : null;
+    const unit = offerMinor ?? originalPriceMinor;
+    if (!Number.isFinite(unit) || unit <= 0) {
+      throw Errors.validation(`Item has no valid price: ${it.foodItemId}`);
+    }
     const lineTotal = unit * it.quantity;
     subtotalMinor += lineTotal;
     orderItems.push({
       foodItemId: it.foodItemId,
       name: f.name?.stringValue ?? "",
       quantity: it.quantity,
+      variationId: it.variationId ?? null,
+      addonIds: it.addonIds ?? [],
+      specialInstructions: it.specialInstructions ?? null,
+      originalPriceMinor,
+      offerPriceMinor: offerMinor,
       unitPriceMinor: unit,
       lineTotalMinor: lineTotal,
-      specialInstructions: it.specialInstructions,
     });
   }
 
@@ -182,10 +209,21 @@ foodRoutes.post("/orders", async (c) => {
       universityId: { stringValue: data.universityId },
       studentId: { stringValue: user.uid },
       vendorId: { stringValue: data.vendorId },
+      serviceKey: { stringValue: "food" },
+      categoryId: orderCategoryId ? { stringValue: orderCategoryId } : { nullValue: null },
       items: { arrayValue: { values: orderItems.map((oi) => ({ mapValue: { fields: {
         foodItemId: { stringValue: oi.foodItemId },
         name: { stringValue: oi.name },
         quantity: { integerValue: String(oi.quantity) },
+        variationId: oi.variationId ? { stringValue: oi.variationId } : { nullValue: null },
+        addonIds: { arrayValue: { values: oi.addonIds.map((id: string) => ({ stringValue: id })) } },
+        specialInstructions: oi.specialInstructions
+          ? { stringValue: oi.specialInstructions }
+          : { nullValue: null },
+        originalPriceMinor: { integerValue: String(oi.originalPriceMinor) },
+        offerPriceMinor: oi.offerPriceMinor === null
+          ? { nullValue: null }
+          : { integerValue: String(oi.offerPriceMinor) },
         unitPriceMinor: { integerValue: String(oi.unitPriceMinor) },
         lineTotalMinor: { integerValue: String(oi.lineTotalMinor) },
       } } })) } },
@@ -198,7 +236,26 @@ foodRoutes.post("/orders", async (c) => {
       paymentStatus: { stringValue: "unpaid" },
       paymentMethod: { stringValue: data.paymentMethod },
       collectionPointId: data.collectionPointId ? { stringValue: data.collectionPointId } : { nullValue: null },
-      pricingSnapshot: { stringValue: JSON.stringify({ computedAt: now }) },
+      pricingSnapshot: {
+        stringValue: JSON.stringify({
+          computedAt: now,
+          currency: "LKR",
+          items: orderItems.map((oi) => ({
+            foodItemId: oi.foodItemId,
+            quantity: oi.quantity,
+            variationId: oi.variationId,
+            addonIds: oi.addonIds,
+            originalPriceMinor: oi.originalPriceMinor,
+            offerPriceMinor: oi.offerPriceMinor,
+            unitPriceMinor: oi.unitPriceMinor,
+            lineTotalMinor: oi.lineTotalMinor,
+          })),
+          subtotalMinor,
+          chargesMinor: deliveryChargeMinor + collectionChargeMinor,
+          discountMinor,
+          totalMinor,
+        }),
+      },
       createdAt: { timestampValue: now },
       updatedAt: { timestampValue: now },
     },
@@ -218,23 +275,50 @@ foodRoutes.post("/orders", async (c) => {
 foodRoutes.get("/orders", async (c) => {
   const user = c.get("user");
   const status = c.req.query("status");
+  const requestedUniversityId = c.req.query("universityId");
+  assertUniversityScope(user, requestedUniversityId ?? undefined);
   const limit = Math.min(parseInt(c.req.query("limit") ?? "20", 10), 100);
+  const isPlatform = user.role === "super_admin" || user.role === "platform_admin";
+  const filters: any[] = [];
+
+  // Students only see their own orders. Every other non-platform role is
+  // forced to a university filter; providers are additionally ownership-checked.
+  if (user.role === "student") {
+    filters.push({ fieldFilter: { field: { fieldPath: "studentId" }, op: "EQUAL", value: { stringValue: user.uid } } });
+  } else if (!isPlatform) {
+    const scope = requestedUniversityId ?? user.universityId;
+    if (!scope) throw Errors.forbidden("No university scope");
+    filters.push({ fieldFilter: { field: { fieldPath: "universityId" }, op: "EQUAL", value: { stringValue: scope } } });
+  }
+
   const body: any = {
     structuredQuery: {
       from: [{ collectionId: "food_orders" }],
       orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
       limit,
+      ...(filters.length === 1
+        ? { where: filters[0] }
+        : filters.length > 1
+          ? { where: { compositeFilter: { op: "AND", filters } } }
+          : {}),
     },
   };
-  // Filter by student for students
-  if (user.role === "student") {
-    body.structuredQuery.where = { fieldFilter: { field: { fieldPath: "studentId" }, op: "EQUAL", value: { stringValue: user.uid } } };
-  }
-  const res = await fetch(`${FS(c.env)}/:runQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const res = await privilegedFetch(c.env, ":runQuery", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
   if (!res.ok) return c.json({ data: [], nextCursor: null });
   const rows = (await res.json()) as { document?: unknown }[];
   let docs = rows.map((r) => r.document).filter(Boolean) as any[];
   if (status) docs = docs.filter((d) => d.fields?.status?.stringValue === status);
+  if (user.role === "provider") {
+    const owned: any[] = [];
+    for (const doc of docs) {
+      if (doc.fields?.hiddenForProvider?.booleanValue === true || doc.fields?.archivedAt) continue;
+      if (await isVendorOwner(c.env, user.uid, doc)) owned.push(doc);
+    }
+    docs = owned;
+  }
   return c.json({ data: docs, nextCursor: null });
 });
 
@@ -253,8 +337,8 @@ foodRoutes.get("/orders/:id", async (c) => {
   return c.json({ data: doc });
 });
 
-// Status transition (vendor/admin)
-const VALID_TRANSITIONS: Record<string, string[]> = {
+// Status transition (vendor/admin). Reused by the unified admin orders API.
+export const VALID_TRANSITIONS: Record<string, string[]> = {
   pending: ["confirmed", "rejected", "cancelled"],
   confirmed: ["preparing", "cancelled"],
   preparing: ["ready_for_collection", "out_for_delivery"],

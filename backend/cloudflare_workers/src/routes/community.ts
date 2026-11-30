@@ -5,8 +5,37 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { Env, Variables } from "../types";
 import { Errors } from "../types";
-import { assertUniversityScope } from "../middleware/auth";
+import { assertUniversityScope, getUserDoc } from "../middleware/auth";
 import { privilegedFetch } from "../services/firestore";
+
+/**
+ * Author identity is materialised from users/{uid} by the Worker. Request
+ * bodies are never trusted for these fields (the zod schemas below strip
+ * unknown keys).
+ */
+export function normalizeDisplayName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim().slice(0, 80) : "";
+  return name || "Student";
+}
+
+export async function resolveAuthorIdentity(env: Env, uid: string): Promise<{
+  authorDisplayName: string;
+  authorPhotoUrl: string | null;
+}> {
+  let doc: Record<string, any> | null = null;
+  try {
+    doc = await getUserDoc(env, uid);
+  } catch {
+    // Profile lookup is best-effort; posts still require a stable author name.
+  }
+  const photo = typeof doc?.photoUrl === "string" && doc.photoUrl.trim()
+    ? doc.photoUrl.trim()
+    : null;
+  return {
+    authorDisplayName: normalizeDisplayName(doc?.displayName),
+    authorPhotoUrl: photo,
+  };
+}
 
 export const communityRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -88,10 +117,15 @@ communityRoutes.post("/posts", async (c) => {
   }
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
+  const author = await resolveAuthorIdentity(c.env, user.uid);
   const doc = {
     fields: {
       id: { stringValue: id },
       authorId: { stringValue: user.uid },
+      authorDisplayName: { stringValue: author.authorDisplayName },
+      authorPhotoUrl: author.authorPhotoUrl
+        ? { stringValue: author.authorPhotoUrl }
+        : { nullValue: null },
       content: { stringValue: parsed.data.content },
       scope: { stringValue: parsed.data.scope },
       universityId: user.universityId ? { stringValue: user.universityId } : { nullValue: null },
@@ -269,11 +303,16 @@ communityRoutes.post("/posts/:id/comments", async (c) => {
   if (!parsed.success) throw Errors.validation("Invalid comment", parsed.error.flatten());
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
+  const author = await resolveAuthorIdentity(c.env, user.uid);
   const doc = {
     fields: {
       id: { stringValue: id },
       postId: { stringValue: postId },
       authorId: { stringValue: user.uid },
+      authorDisplayName: { stringValue: author.authorDisplayName },
+      authorPhotoUrl: author.authorPhotoUrl
+        ? { stringValue: author.authorPhotoUrl }
+        : { nullValue: null },
       universityId: post.fields?.universityId ?? { nullValue: null },
       content: { stringValue: parsed.data.content },
       parentId: parsed.data.parentId ? { stringValue: parsed.data.parentId } : { nullValue: null },

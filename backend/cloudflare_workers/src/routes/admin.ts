@@ -6,6 +6,7 @@ import type { Env, Variables } from "../types";
 import { Errors } from "../types";
 import { requireRole, requirePermission, assertUniversityScope } from "../middleware/auth";
 import { completeDeletionJob, privilegedFetch, writeAudit } from "../services/firestore";
+import { setCustomClaims } from "../services/adminAuth";
 
 export const adminRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -15,7 +16,7 @@ adminRoutes.use("*", async (c, next) => {
   const privileged = ["super_admin", "platform_admin", "university_admin", "operations_manager", "finance_manager", "content_moderator", "customer_support_agent"];
   if (!privileged.includes(user.role)) throw Errors.forbidden();
   const universityId = c.req.query("universityId");
-  if (universityId) assertUniversityScope(user, universityId);
+  assertUniversityScope(user, universityId ?? undefined);
   await next();
 });
 
@@ -247,21 +248,25 @@ adminRoutes.patch("/users/:id", async (c) => {
   if (!["super_admin", "platform_admin", "university_admin"].includes(user.role)) throw Errors.forbidden();
   const id = c.req.param("id");
   const parsed = z.object({
-    role: z.enum(["student", "provider", "super_admin", "platform_admin", "university_admin", "operations_manager", "finance_manager", "content_moderator", "customer_support_agent"]).optional(),
+    role: z.enum(["student", "provider", "super_admin", "platform_admin", "university_admin", "operations_manager", "finance_manager", "content_moderator", "customer_support_agent", "orders_admin"]).optional(),
     status: z.enum(["active", "inactive", "suspended", "disabled"]).optional(),
     universityId: z.string().min(1).max(128).optional(),
     campusId: z.string().max(128).optional(),
   }).safeParse(await c.req.json());
   if (!parsed.success) throw Errors.validation("Invalid user update", parsed.error.flatten());
   const body = parsed.data;
-  if (body.role && ["super_admin", "platform_admin"].includes(body.role) && user.role !== "super_admin") {
+  if (body.role && ["super_admin", "platform_admin", "orders_admin"].includes(body.role) && user.role !== "super_admin") {
     throw Errors.forbidden("Cannot assign privileged role");
   }
-  if (body.universityId) assertUniversityScope(user, body.universityId);
   const existing = await privilegedFetch(c.env, `users/${encodeURIComponent(id)}`);
   if (!existing.ok) throw Errors.notFound("User not found");
   const current = parseDoc(await existing.json());
-  if (user.role === "university_admin") assertUniversityScope(user, (current.universityId as string | undefined) ?? null);
+  const currentUniversityId = current.universityId as string | undefined;
+  if (body.role === "orders_admin" && !body.universityId && !currentUniversityId) {
+    throw Errors.validation("orders_admin requires a universityId");
+  }
+  if (body.universityId) assertUniversityScope(user, body.universityId);
+  if (user.role === "university_admin") assertUniversityScope(user, currentUniversityId ?? null);
   const now = new Date().toISOString();
   const fields: Record<string, unknown> = { updatedAt: { timestampValue: now }, updatedBy: { stringValue: user.uid } };
   for (const [k, v] of Object.entries(body)) {
@@ -273,6 +278,15 @@ adminRoutes.patch("/users/:id", async (c) => {
     body: JSON.stringify({ fields }),
   });
   if (!r.ok) throw Errors.internal("Failed to update user");
+  if (body.role || body.status || body.universityId) {
+    const role = body.role ?? ((current.role as string | undefined) ?? "student");
+    const universityId = body.universityId ?? currentUniversityId;
+    await setCustomClaims(c.env, id, {
+      role,
+      ...(universityId ? { universityId } : {}),
+      ...(body.status ? { status: body.status } : {}),
+    });
+  }
   await audit(c, "user.update", "user", id, { fields: Object.keys(body).join(",") });
   return c.json({ data: { id } });
 });
@@ -460,13 +474,29 @@ adminRoutes.delete("/services/:id", async (c) => {
 
 // --- Food admin ---
 adminRoutes.get("/food/orders", async (c) => {
+  const user = c.get("user");
   const status = c.req.query("status");
-  const universityId = c.req.query("universityId");
+  const requestedUniversityId = c.req.query("universityId");
+  assertUniversityScope(user, requestedUniversityId ?? undefined);
+  const isPlatform = user.role === "super_admin" || user.role === "platform_admin";
+  const effectiveUniversityId = isPlatform ? requestedUniversityId ?? null : user.universityId;
+  if (!isPlatform && !effectiveUniversityId) throw Errors.forbidden("No university scope");
+  const filters: any[] = [];
+  if (effectiveUniversityId) {
+    filters.push({
+      fieldFilter: {
+        field: { fieldPath: "universityId" },
+        op: "EQUAL",
+        value: { stringValue: effectiveUniversityId },
+      },
+    });
+  }
   const body: any = {
     structuredQuery: {
       from: [{ collectionId: "food_orders" }],
       orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
       limit: 100,
+      ...(filters.length ? { where: filters[0] } : {}),
     },
   };
   const res = await privilegedFetch(c.env, ":runQuery", {
@@ -477,7 +507,6 @@ adminRoutes.get("/food/orders", async (c) => {
   const rows = (await res.json()) as { document?: any }[];
   let docs = rows.map((r) => r.document).filter(Boolean) as any[];
   if (status) docs = docs.filter((d) => d.fields?.status?.stringValue === status);
-  if (universityId) docs = docs.filter((d) => d.fields?.universityId?.stringValue === universityId);
   return c.json({ data: docs });
 });
 
@@ -703,9 +732,21 @@ adminRoutes.patch("/documents/:collection/:id", async (c) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw Errors.validation("Request body must be an object");
   }
+  // Never let a scoped admin edit a document that belongs to another tenant.
+  const user = c.get("user");
+  const existingRes = await privilegedFetch(c.env, `${collection}/${encodeURIComponent(id)}`);
+  if (existingRes.ok) {
+    const existing = parseDoc(await existingRes.json());
+    const documentUniversityId = existing.universityId as string | undefined;
+    assertUniversityScope(user, documentUniversityId ?? null);
+    const isPlatform = user.role === "super_admin" || user.role === "platform_admin";
+    if (!isPlatform && documentUniversityId !== user.universityId) {
+      throw Errors.forbidden("Cross-university access denied");
+    }
+  }
   const fields: Record<string, unknown> = {
     updatedAt: { timestampValue: new Date().toISOString() },
-    updatedBy: { stringValue: c.get("user").uid },
+    updatedBy: { stringValue: user.uid },
   };
   const mask = ["updatedAt", "updatedBy"];
   for (const key of config.fields) {

@@ -37,6 +37,9 @@ import {
   adminUniqSnapActionRoutes,
 } from "./routes/adminModeration";
 import { providerRoutes } from "./routes/providerListings";
+import { providerOrderRoutes } from "./routes/providerOrders";
+import { adminOrdersRoutes } from "./routes/adminOrders";
+import { adminOrdersAdminRoutes } from "./routes/adminOrdersAdmins";
 import { resolveCorsOrigin } from "./security/cors";
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -92,6 +95,7 @@ authed.route("/payments", paymentRoutes);
 authed.route("/notifications", notificationRoutes);
 authed.route("/support", supportRoutes);
 authed.route("/provider", providerRoutes);
+authed.route("/provider", providerOrderRoutes);
 
 app.route("/api", authed);
 
@@ -99,6 +103,24 @@ app.route("/api", authed);
 const admin = new Hono<{ Bindings: Env; Variables: Variables }>();
 admin.use("*", authMiddleware);
 admin.use("*", rateLimit({ windowSec: 60, max: 60, keyPrefix: "admin" }));
+// Assigning the restricted orders role is super-admin only and always scoped.
+admin.use("/roles", async (c, next) => {
+  if (c.req.method === "PATCH" || c.req.method === "POST") {
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    if (body && body.role === "orders_admin") {
+      if (c.get("user").role !== "super_admin") {
+        throw Errors.forbidden("Only a super admin may assign orders_admin");
+      }
+      if (typeof body.universityId !== "string" || !body.universityId) {
+        throw Errors.validation("orders_admin requires a universityId");
+      }
+    }
+  }
+  await next();
+});
+// Specific order routers first: the generic admin router has catch-all routes.
+admin.route("/orders", adminOrdersRoutes);
+admin.route("/orders-admins", adminOrdersAdminRoutes);
 admin.route("/providers", adminProviderRoutes);
 admin.route("/banners", adminBannerRoutes);
 admin.route("/announcements", adminAnnouncementRoutes);

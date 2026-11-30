@@ -33,11 +33,22 @@ class ProviderDashboard extends StatefulWidget {
 class _ProviderDashboardState extends State<ProviderDashboard> {
   late final WorkerApiClient _api;
   StreamSubscription<User?>? _authSubscription;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userDocSubscription;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _profileDocSubscription;
   User? _user;
   Map<String, dynamic>? _claims;
   String? _claimsError;
   bool _checkingClaims = false;
   int _tokenRevision = 0;
+
+  // Both Firestore documents are watched in parallel: neither snapshot blocks
+  // the other, and live profile changes still update the gate immediately.
+  DocumentSnapshot<Map<String, dynamic>>? _userSnapshot;
+  DocumentSnapshot<Map<String, dynamic>>? _profileSnapshot;
+  Object? _userDocError;
+  Object? _profileDocError;
+  bool _userDocReady = false;
+  bool _profileDocReady = false;
 
   @override
   void initState() {
@@ -48,17 +59,66 @@ class _ProviderDashboardState extends State<ProviderDashboard> {
       _user = user;
       _claims = null;
       _claimsError = null;
+      _cancelDocReads();
       if (user == null) {
         setState(() {});
         return;
       }
+      _watchProfileDocs(user);
       _loadClaims(user);
     });
+  }
+
+  void _cancelDocReads() {
+    _userDocSubscription?.cancel();
+    _profileDocSubscription?.cancel();
+    _userDocSubscription = null;
+    _profileDocSubscription = null;
+    _userSnapshot = null;
+    _profileSnapshot = null;
+    _userDocError = null;
+    _profileDocError = null;
+    _userDocReady = false;
+    _profileDocReady = false;
+  }
+
+  void _watchProfileDocs(User user) {
+    final firestore = FirebaseFirestore.instance;
+    _userDocSubscription = firestore.collection('users').doc(user.uid).snapshots().listen(
+      (snapshot) {
+        if (!mounted) return;
+        setState(() {
+          _userSnapshot = snapshot;
+          _userDocError = null;
+          _userDocReady = true;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() => _userDocError = error);
+      },
+    );
+    _profileDocSubscription = firestore.collection('provider_profiles').doc(user.uid).snapshots().listen(
+      (snapshot) {
+        if (!mounted) return;
+        setState(() {
+          _profileSnapshot = snapshot;
+          _profileDocError = null;
+          _profileDocReady = true;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() => _profileDocError = error);
+      },
+    );
   }
 
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _userDocSubscription?.cancel();
+    _profileDocSubscription?.cancel();
     super.dispose();
   }
 
@@ -70,8 +130,10 @@ class _ProviderDashboardState extends State<ProviderDashboard> {
       _checkingClaims = true;
     });
     try {
-      // Force refresh so recently granted provider claims are honoured.
-      final result = await user.getIdTokenResult(true);
+      // Cached token on cold start: a forced refresh adds a network round trip
+      // before the first meaningful frame. Claims are refreshed explicitly via
+      // _refreshClaims() after onboarding or admin approval.
+      final result = await user.getIdTokenResult();
       if (!mounted || revision != _tokenRevision || _user?.uid != user.uid) return;
       setState(() {
         _claims = (result.claims ?? <dynamic, dynamic>{})
@@ -97,7 +159,15 @@ class _ProviderDashboardState extends State<ProviderDashboard> {
     if (user != null) _loadClaims(user);
   }
 
-  Widget _loadingScreen() => const Scaffold(body: LoadingState());
+  void _retryDocs() {
+    final user = _user;
+    if (user == null) return;
+    _cancelDocReads();
+    setState(() {});
+    _watchProfileDocs(user);
+  }
+
+  Widget _loadingScreen() => const BrandedStartupScreen(message: 'Checking provider access…');
 
   Widget _messageScreen(ProviderGateResult result, {List<Widget> actions = const <Widget>[]}) {
     return ProviderMessageScreen(
@@ -164,47 +234,26 @@ class _ProviderDashboardState extends State<ProviderDashboard> {
       );
     }
 
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance.collection('users').doc(user.uid).snapshots(),
-      builder: (context, userSnapshot) {
-        if (userSnapshot.hasError) {
-          return ProviderMessageScreen(
-            icon: Icons.error_outline,
-            title: 'Account unavailable',
-            message: 'Could not read your account: ${userSnapshot.error}',
-            onSignOut: _signOut,
-            actions: [ElevatedButton(onPressed: () => setState(() {}), child: const Text('Retry'))],
-          );
-        }
-        if (!userSnapshot.hasData) return _loadingScreen();
-        final userDoc = userSnapshot.data!.exists ? userSnapshot.data!.data() : null;
+    final docError = _userDocError ?? _profileDocError;
+    if (docError != null) {
+      return ProviderMessageScreen(
+        icon: Icons.error_outline,
+        title: 'Account unavailable',
+        message: 'Could not read your account: $docError',
+        onSignOut: _signOut,
+        actions: [ElevatedButton(onPressed: _retryDocs, child: const Text('Retry'))],
+      );
+    }
+    if (!_userDocReady || !_profileDocReady) return _loadingScreen();
 
-        // Own provider profile is a live snapshot: approval/suspension changes
-        // take effect immediately without polling or a full reload.
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance.collection('provider_profiles').doc(user.uid).snapshots(),
-          builder: (context, providerSnapshot) {
-            if (providerSnapshot.hasError) {
-              return ProviderMessageScreen(
-                icon: Icons.error_outline,
-                title: 'Provider profile unavailable',
-                message: 'Could not read your provider profile: ${providerSnapshot.error}',
-                onSignOut: _signOut,
-                actions: [ElevatedButton(onPressed: () => setState(() {}), child: const Text('Retry'))],
-              );
-            }
-            if (!providerSnapshot.hasData) return _loadingScreen();
-            final providerDoc = providerSnapshot.data!.exists ? providerSnapshot.data!.data() : null;
-            final result = evaluateProviderAccess(
-              uid: user.uid,
-              claims: _claims,
-              userDoc: userDoc,
-              providerDoc: providerDoc,
-            );
-            return _gateScreen(result, userDoc);
-          },
-        );
-      },
+    final userDoc = _userSnapshot?.exists == true ? _userSnapshot!.data() : null;
+    final providerDoc = _profileSnapshot?.exists == true ? _profileSnapshot!.data() : null;
+    final result = evaluateProviderAccess(
+      uid: user.uid,
+      claims: _claims,
+      userDoc: userDoc,
+      providerDoc: providerDoc,
     );
+    return _gateScreen(result, userDoc);
   }
 }

@@ -11,6 +11,56 @@ import '../../services/realtime_providers.dart';
 import '../../utils/app_helpers.dart';
 import '../university/university_providers.dart';
 
+/// Price row shared by the food list and detail screens. The charged price is
+/// always the effective price; the original is only shown when discounted.
+class FoodPriceLabel extends StatelessWidget {
+  const FoodPriceLabel({super.key, required this.listing});
+
+  final ServiceListing listing;
+
+  @override
+  Widget build(BuildContext context) {
+    final currency = listing.currency;
+    String money(int minor) => '$currency ${(minor / 100).toStringAsFixed(2)}';
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (listing.hasOffer) ...[
+          Text(
+            money(listing.originalPriceMinor),
+            style: const TextStyle(
+              color: Colors.grey,
+              decoration: TextDecoration.lineThrough,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(width: 6),
+        ],
+        Text(
+          money(listing.effectivePriceMinor),
+          style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.w700),
+        ),
+        if (listing.hasOffer) ...[
+          const SizedBox(width: 6),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              color: Color(0xFFFF6B00),
+              borderRadius: BorderRadius.all(Radius.circular(6)),
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Text(
+                'Offer',
+                style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class FoodListScreen extends ConsumerStatefulWidget {
   const FoodListScreen({super.key});
 
@@ -162,8 +212,7 @@ class _FoodListScreenState extends ConsumerState<FoodListScreen> {
                   Text(listing.title, maxLines: 2, overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
-                  Text('LKR ${(listing.priceMinor / 100).toStringAsFixed(2)}',
-                      style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.w700)),
+                  FoodPriceLabel(listing: listing),
                 ],
               ),
             ),

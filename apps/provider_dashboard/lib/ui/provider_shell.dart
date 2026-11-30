@@ -8,6 +8,7 @@ import '../domain/provider_policy.dart';
 import 'overview_tab.dart';
 import 'profile_tab.dart';
 import 'listings_tab.dart';
+import 'provider_orders_tab.dart';
 
 class ProviderData {
   const ProviderData({required this.profile, required this.listings});
@@ -129,6 +130,7 @@ class _ProviderShellState extends State<ProviderShell> {
               navItems: const [
                 GlassNavItem(Icons.dashboard_outlined, 'Overview'),
                 GlassNavItem(Icons.list_alt_outlined, 'Listings'),
+                GlassNavItem(Icons.receipt_long_outlined, 'Orders'),
                 GlassNavItem(Icons.person_outline, 'Profile'),
               ],
               body: IndexedStack(
@@ -147,6 +149,10 @@ class _ProviderShellState extends State<ProviderShell> {
                     categories: categories,
                     listings: listings,
                     onChanged: _refresh,
+                  ),
+                  ProviderOrdersTab(
+                    api: widget.api,
+                    categories: categories,
                   ),
                   ProviderProfileTab(
                     api: widget.api,

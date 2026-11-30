@@ -1,4 +1,6 @@
 // Splash observes live auth/user state instead of using a fixed timer.
+// It deliberately does NOT wait for the university catalog: the university id
+// on the user document is enough to route, and the catalog loads lazily later.
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,13 +22,13 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   Widget build(BuildContext context) {
     final auth = ref.watch(authUidProvider);
     final userDoc = ref.watch(currentUserDocProvider);
-    final university = ref.watch(selectedUniversityProvider);
 
-    if (auth.hasError || userDoc.hasError || university.hasError) {
+    if (auth.hasError || userDoc.hasError) {
       return Scaffold(
+        backgroundColor: const Color(0xFFFFF6EF),
         body: Center(
           child: ErrorState(
-            message: 'Could not restore your session: ${auth.error ?? userDoc.error ?? university.error}',
+            message: 'Could not restore your session: ${auth.error ?? userDoc.error}',
             onRetry: () {
               ref.invalidate(authUidProvider);
               ref.invalidate(currentUserDocProvider);
@@ -37,11 +39,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
       );
     }
 
-    if (!auth.isLoading && !userDoc.isLoading && !university.isLoading) {
+    if (!auth.isLoading && !userDoc.isLoading) {
       final uid = auth.value;
+      final universityId = userDoc.value?.data()?['universityId'] as String?;
       final target = uid == null
           ? '/login'
-          : (userDoc.value?.exists == true && university.value != null)
+          : (userDoc.value?.exists == true && universityId != null && universityId.isNotEmpty)
               ? '/home'
               : '/universities';
       if (_navigated != target) {
@@ -53,15 +56,18 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     }
 
     return const Scaffold(
+      backgroundColor: Color(0xFFFFF6EF),
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            UniQalbiLogo(size: 92),
+            SizedBox(height: 24),
             CircularProgressIndicator(color: Color(0xFFFF6B00)),
             SizedBox(height: 24),
             Text('UniQalbi', style: TextStyle(fontSize: 36, fontWeight: FontWeight.w800, color: Color(0xFFFF6B00))),
             SizedBox(height: 8),
-            Text('A New Generation of Student Solutions', style: TextStyle(color: Colors.grey)),
+            Text('A New Generation of Student Solutions', style: TextStyle(color: Color(0xFF7A5B4B))),
           ],
         ),
       ),

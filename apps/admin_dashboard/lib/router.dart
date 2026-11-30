@@ -9,6 +9,7 @@ import 'pages/users_page.dart';
 import 'pages/services_page.dart';
 import 'pages/listings_page.dart';
 import 'pages/providers_page.dart';
+import 'pages/orders_admins_page.dart';
 import 'pages/banners_page.dart';
 import 'pages/announcements_page.dart';
 import 'pages/food_orders_page.dart';
@@ -48,11 +49,11 @@ final adminRouterProvider = Provider<GoRouter>((ref) {
       if (session.resolving) return isChecking ? null : '/checking';
 
       if (isLogin || isChecking) {
-        return session.isAdmin ? '/overview' : '/unauthorized';
+        return session.isAdmin ? landingFor(session.role) : '/unauthorized';
       }
 
       if (!session.isAdmin) return isUnauthorized ? null : '/unauthorized';
-      if (isUnauthorized) return '/overview';
+      if (isUnauthorized) return landingFor(session.role);
       if (!canAccessRoute(session.role, location)) return '/unauthorized';
       return null;
     },
@@ -73,6 +74,7 @@ final adminRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/banners', builder: (_, __) => const BannersPage()),
           GoRoute(path: '/announcements', builder: (_, __) => const AnnouncementsPage()),
           GoRoute(path: '/food/orders', builder: (_, __) => const FoodOrdersPage()),
+          GoRoute(path: '/orders-admins', builder: (_, __) => const OrdersAdminsPage()),
           GoRoute(path: '/pricing', builder: (_, __) => const PricingPage()),
           GoRoute(path: '/settings', builder: (_, __) => const SettingsPage()),
           GoRoute(path: '/roles', builder: (_, __) => const RolesPage()),

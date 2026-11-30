@@ -39,6 +39,10 @@ app.use("*", async (c, next) => {
   });
   await next();
 });
+app.onError((err, c) => {
+  const e = err as { status?: number; code?: string; message?: string };
+  return c.json({ error: { code: e.code ?? "INTERNAL", message: e.message ?? "Error" } }, (e.status ?? 500) as 400);
+});
 app.route("/provider", providerRoutes as any);
 
 const existing = {
@@ -51,11 +55,24 @@ const existing = {
   title: "Old title",
   description: "Old description",
   imageUrl: "",
+  originalPriceMinor: 1200,
+  offerPriceMinor: null,
   priceMinor: 1200,
   currency: "LKR",
   available: true,
   approvalStatus: "approved",
   status: "active",
+};
+
+const validCreateBody = {
+  serviceKey: "food",
+  categoryId: "breakfast",
+  title: "Kottu",
+  description: "",
+  imageUrl: "",
+  originalPriceMinor: 850,
+  currency: "LKR",
+  available: true,
 };
 
 beforeEach(() => {
@@ -91,34 +108,99 @@ describe("provider dashboard API shapes", () => {
     expect((patchDocument as any).mock.calls[0][2]).toMatchObject({ available: false });
   });
 
-  it("creates a listing and returns the full flat listing shape", async () => {
-    (createDocument as any).mockResolvedValue(undefined);
+  it("creates a listing without client universityId and derives pricing", async () => {
     const res = await app.request(
       "/provider/listings",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          serviceKey: "food", universityId: "uni-a", categoryId: "breakfast",
-          title: "Kottu", description: "", imageUrl: "", priceMinor: 850,
-          currency: "LKR", available: true,
+          ...validCreateBody,
+          offerPriceMinor: 700,
+          ingredients: ["rice", "egg"],
+          allergens: ["egg"],
+          variations: [{ id: "v1", name: "Extra egg", priceMinor: 100 }],
+          addons: [{ id: "a1", name: "Gravy", priceMinor: 50 }],
+          stock: 20,
+          prepTimeMinutes: 15,
+          mealSchedule: ["lunch"],
         }),
       },
       env,
     );
     expect(res.status).toBe(201);
-    expect(((await res.json()) as any).data).toMatchObject({
-      title: "Kottu", imageUrl: "", providerId: "p1", universityId: "uni-a",
-      approvalStatus: "pending", status: "pending",
+    const body = (await res.json()) as any;
+    expect(body.data).toMatchObject({
+      title: "Kottu",
+      imageUrl: "",
+      providerId: "p1",
+      universityId: "uni-a",
+      originalPriceMinor: 850,
+      offerPriceMinor: 700,
+      priceMinor: 700,
+      approvalStatus: "pending",
+      status: "pending",
+      ingredients: ["rice", "egg"],
+      stock: 20,
+      prepTimeMinutes: 15,
+      mealSchedule: ["lunch"],
+    });
+    expect((createDocument as any).mock.calls[0][3]).toMatchObject({
+      universityId: "uni-a",
+      priceMinor: 700,
     });
   });
 
-  it("returns flat listings for GET /provider/listings", async () => {
-    (listDocuments as any).mockResolvedValue([{ ...existing }]);
+  it("rejects invalid original/offer pricing", async () => {
+    const invalidBodies = [
+      { ...validCreateBody, originalPriceMinor: 0 },
+      { ...validCreateBody, originalPriceMinor: 100_000_001 },
+      { ...validCreateBody, offerPriceMinor: 0 },
+      { ...validCreateBody, offerPriceMinor: 900 },
+    ];
+    for (const body of invalidBodies) {
+      const res = await app.request("/provider/listings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }, env);
+      expect(res.status).toBe(400);
+    }
+    expect(createDocument).not.toHaveBeenCalled();
+  });
+
+  it("recomputes priceMinor on PATCH and ignores a conflicting client priceMinor", async () => {
+    const res = await app.request(
+      "/provider/listings/l1",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ offerPriceMinor: 900, priceMinor: 1, title: "New title" }),
+      },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.data).toMatchObject({
+      originalPriceMinor: 1200, offerPriceMinor: 900, priceMinor: 900,
+    });
+    expect((patchDocument as any).mock.calls[0][2]).toMatchObject({
+      originalPriceMinor: 1200, offerPriceMinor: 900, priceMinor: 900,
+    });
+  });
+
+  it("returns flat listings with pricing and detail fields", async () => {
+    (listDocuments as any).mockResolvedValue([{ ...existing, offerPriceMinor: 999, priceMinor: 999 }]);
     const res = await app.request("/provider/listings", {}, env);
     expect(res.status).toBe(200);
     const data = ((await res.json()) as any).data;
-    expect(data[0]).toMatchObject({ id: "l1", title: "Old title", approvalStatus: "approved" });
+    expect(data[0]).toMatchObject({
+      id: "l1",
+      title: "Old title",
+      approvalStatus: "approved",
+      offerPriceMinor: 999,
+      priceMinor: 999,
+    });
     expect(data[0].fields).toBeUndefined();
   });
 });

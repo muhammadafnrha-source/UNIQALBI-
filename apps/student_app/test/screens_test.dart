@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uniqalbi_api_client/api_client.dart';
 import 'package:uniqalbi_shared_models/shared_models.dart';
 import 'package:uniqalbi_student_app/data/local/cache_providers.dart';
+import 'package:uniqalbi_student_app/services/uniqsnap_service.dart';
 import 'test_helpers.dart';
 import 'package:uniqalbi_student_app/features/transport/transport_screen.dart';
 import 'package:uniqalbi_student_app/features/accommodation/accommodation_screen.dart';
@@ -114,15 +116,32 @@ void main() {
     expect(find.text('Notify Me'), findsOneWidget);
   });
 
-  testWidgets('UniqSnap inbox renders realtime metadata', (tester) async {
+  testWidgets('UniqSnap stories render the university tray and window quota', (tester) async {
     await tester.pumpWidget(_app(
       const UniqSnapInboxScreen(),
       [
         uniqsnapInboxStreamProvider.overrideWith((ref) => Stream.value(const [])),
+        uniqsnapViewsStreamProvider.overrideWith((ref) => Stream.value(const <String>{})),
+        uniqsnapServiceProvider.overrideWithValue(FakeUniqSnapService()),
       ],
     ));
     await tester.pumpAndSettle();
-    expect(find.text('UniqSnap Inbox'), findsOneWidget);
+    expect(find.text('UniqSnap Stories'), findsOneWidget);
     expect(find.text('No snaps yet'), findsOneWidget);
+    expect(find.textContaining('Study day'), findsWidgets);
+    expect(find.textContaining('2 snaps left'), findsOneWidget);
   });
+}
+
+class FakeUniqSnapService extends UniqSnapService {
+  FakeUniqSnapService()
+      : super(ApiClient(baseUrl: 'http://test', tokenProvider: () async => null));
+
+  @override
+  Future<Map<String, dynamic>> windowStatus() async => <String, dynamic>{
+        'key': '2026-11-30',
+        'label': 'Study day window',
+        'remaining': 2,
+        'limit': 3,
+      };
 }

@@ -20,7 +20,9 @@ export async function handleScheduled(event: ScheduledEvent, env: Env) {
 }
 
 async function cleanupExpiredSnaps(env: Env) {
-  // Find snaps past expiresAt that were never viewed.
+  // New snaps are `active`; legacy DM snaps are included so the same sweep
+  // retires and deletes them. Time filtering is applied below so a single
+  // status index is enough.
   const res = await privilegedFetch(env, ":runQuery", {
     method: "POST",
     body: JSON.stringify({
@@ -33,6 +35,7 @@ async function cleanupExpiredSnaps(env: Env) {
             value: {
               arrayValue: {
                 values: [
+                  { stringValue: "active" },
                   { stringValue: "sent" },
                   { stringValue: "delivered" },
                   { stringValue: "viewing" },
@@ -98,6 +101,41 @@ async function cleanupExpiredSnaps(env: Env) {
           }),
         },
       );
+      // Views and sessions must disappear from every section once expired.
+      await cleanupSnapArtifacts(env, snapId);
+    }
+  }
+}
+
+/** Best-effort removal of per-viewer rows for an expired snap. */
+async function cleanupSnapArtifacts(env: Env, snapId: string): Promise<void> {
+  for (const collection of ["uniqsnap_views", "snap_view_sessions"]) {
+    const res = await privilegedFetch(env, ":runQuery", {
+      method: "POST",
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: collection }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "snapId" },
+              op: "EQUAL",
+              value: { stringValue: snapId },
+            },
+          },
+          limit: 200,
+        },
+      }),
+    }).catch(() => null);
+    if (!res?.ok) continue;
+    const rows = (await res.json().catch(() => [])) as { document?: any }[];
+    for (const row of rows) {
+      const doc = row.document;
+      if (!doc || doc.fields?.snapId?.stringValue !== snapId) continue;
+      const docId = doc.fields?.id?.stringValue ?? doc.name?.split("/").pop();
+      if (!docId) continue;
+      await privilegedFetch(env, `${collection}/${encodeURIComponent(docId)}`, {
+        method: "DELETE",
+      }).catch(() => undefined);
     }
   }
 }

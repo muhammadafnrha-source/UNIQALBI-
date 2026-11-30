@@ -50,6 +50,38 @@ void main() {
     expect(navigationFor('content_moderator').map((n) => n.path), contains('/moderation'));
   });
 
+  test('orders admins can only reach the unified orders screen', () {
+    final nav = navigationFor(roleOrdersAdmin).map((item) => item.path).toList();
+    expect(nav, equals(<String>['/food/orders']));
+    expect(canAccessRoute(roleOrdersAdmin, '/food/orders'), isTrue);
+    expect(canAccessRoute(roleOrdersAdmin, '/overview'), isFalse);
+    expect(canAccessRoute(roleOrdersAdmin, '/orders-admins'), isFalse);
+    expect(canAccessRoute(roleOrdersAdmin, '/listings'), isFalse);
+    expect(landingFor(roleOrdersAdmin), '/food/orders');
+    expect(landingFor(roleSuperAdmin), '/overview');
+    expect(isPrivilegedRole(roleOrdersAdmin), isFalse);
+  });
+
+  test('only super admins manage orders admins', () {
+    expect(canAssignRole(roleSuperAdmin, roleOrdersAdmin), isTrue);
+    expect(canAssignRole(rolePlatformAdmin, roleOrdersAdmin), isFalse);
+    expect(canAssignRole(roleUniversityAdmin, roleOrdersAdmin), isFalse);
+    expect(canAssignRole(roleOrdersAdmin, roleSuperAdmin), isFalse);
+    expect(canAccessRoute(roleSuperAdmin, '/orders-admins'), isTrue);
+    expect(canAccessRoute(rolePlatformAdmin, '/orders-admins'), isFalse);
+  });
+
+  test('admin session carries an assigned university', () {
+    const session = AdminSession(
+      role: roleOrdersAdmin,
+      universityId: 'uni-a',
+      status: 'active',
+    );
+    expect(adminRoles.contains(session.role), isTrue);
+    expect(session.status, 'active');
+    expect(session.universityId, 'uni-a');
+  });
+
   test('providers nav matches backend admin roles', () {
     final providerNav =
         adminNavigation.firstWhere((item) => item.path == '/providers');
