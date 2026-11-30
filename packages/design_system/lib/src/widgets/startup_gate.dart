@@ -31,7 +31,8 @@ String friendlyStartupError(Object? error) {
     return 'Check your internet connection and try again.';
   }
   final oneLine = raw.replaceAll(RegExp(r'\s+'), ' ');
-  final detail = oneLine.length > 110 ? '${oneLine.substring(0, 107)}…' : oneLine;
+  final detail =
+      oneLine.length > 110 ? '${oneLine.substring(0, 107)}…' : oneLine;
   return 'UniQalbi could not start. $detail';
 }
 
@@ -54,57 +55,65 @@ class BrandedStartupScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasError = error != null;
-    return Scaffold(
-      backgroundColor: const Color(0xFFFFF6EF),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const UniQalbiLogo(size: 88),
-              const SizedBox(height: 20),
-              const Text(
-                'UniQalbi',
-                style: TextStyle(
-                  color: Color(0xFFFF6B00),
-                  fontSize: 32,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'A New Generation of Student Solutions',
-                style: TextStyle(color: Color(0xFF7A5B4B), fontSize: 13),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 28),
-              if (hasError)
-                Text(
-                  '$message\n${friendlyStartupError(error)}',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Color(0xFFB3261E)),
-                )
-              else ...[
-                const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(
+    // This screen is the root widget before MaterialApp exists, and it can
+    // also replace a failed frame. It must not depend on an ancestor
+    // Directionality, Theme or MediaQuery, so it provides its own instead of
+    // using Scaffold (which requires Directionality.of(context)).
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Material(
+        color: const Color(0xFFFFF6EF),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const UniQalbiLogo(size: 88),
+                const SizedBox(height: 20),
+                const Text(
+                  'UniQalbi',
+                  style: TextStyle(
                     color: Color(0xFFFF6B00),
-                    strokeWidth: 2.5,
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 14),
-                Text(message, style: const TextStyle(color: Color(0xFF7A5B4B))),
-              ],
-              if (onRetry != null) ...[
-                const SizedBox(height: 20),
-                FilledButton(
-                  onPressed: onRetry,
-                  child: const Text('Retry'),
+                const SizedBox(height: 6),
+                const Text(
+                  'A New Generation of Student Solutions',
+                  style: TextStyle(color: Color(0xFF7A5B4B), fontSize: 13),
+                  textAlign: TextAlign.center,
                 ),
+                const SizedBox(height: 28),
+                if (hasError)
+                  Text(
+                    '$message\n${friendlyStartupError(error)}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFFB3261E)),
+                  )
+                else ...[
+                  const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      color: Color(0xFFFF6B00),
+                      strokeWidth: 2.5,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(message,
+                      style: const TextStyle(color: Color(0xFF7A5B4B))),
+                ],
+                if (onRetry != null) ...[
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: onRetry,
+                    child: const Text('Retry'),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -128,16 +137,10 @@ class BrandedErrorScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Material(
-        color: const Color(0xFFFFF6EF),
-        child: BrandedStartupScreen(
-          message: message,
-          error: error,
-          onRetry: onRetry,
-        ),
-      ),
+    return BrandedStartupScreen(
+      message: message,
+      error: error,
+      onRetry: onRetry,
     );
   }
 }
@@ -163,7 +166,8 @@ class BrandedProgress extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFFFFF6EF),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFFF6B00).withValues(alpha: 0.25)),
+        border:
+            Border.all(color: const Color(0xFFFF6B00).withValues(alpha: 0.25)),
         boxShadow: [
           BoxShadow(
             color: const Color(0xFFFF6B00).withValues(alpha: 0.12),
@@ -185,7 +189,8 @@ class BrandedProgress extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          Text(message, style: const TextStyle(fontSize: 12, color: Color(0xFF7A5B4B))),
+          Text(message,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF7A5B4B))),
         ],
       ),
     );
