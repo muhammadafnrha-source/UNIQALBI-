@@ -53,6 +53,14 @@ class StoryGroup {
   UniqSnap get latest => snaps.reduce((a, b) => a.createdAt.isAfter(b.createdAt) ? a : b);
 }
 
+/// Rules/index failures are transient read-path errors, not Worker failures.
+bool _isFirestorePermissionFailure(Object error) {
+  final message = error.toString().toLowerCase();
+  return message.contains('permission-denied') ||
+      message.contains('permission_denied') ||
+      (message.contains('cloud_firestore') && message.contains('failed-precondition'));
+}
+
 /// Expired, deleted and already-hidden snaps never reach the tray/viewer.
 List<UniqSnap> visibleStorySnaps(List<UniqSnap> snaps, Set<String> hiddenIds) {
   return snaps
@@ -166,46 +174,56 @@ class _UniqSnapInboxScreenState extends ConsumerState<UniqSnapInboxScreen> {
       ),
       body: snaps.when(
         loading: () => const LoadingState(),
-        error: (error, _) => ErrorState(
-          message: 'Could not load stories: $error',
-          onRetry: () => ref.invalidate(uniqsnapInboxStreamProvider),
-        ),
-        data: (items) {
-          final flagged = visibleStorySnaps(items, _hiddenIds).map((snap) {
-            return snap.copyWith(
-              viewedByMe: snap.viewedByMe || viewed.contains(snap.id),
-            );
-          }).toList();
-          final groups = groupSnapsBySender(flagged);
-          return Column(
-            children: [
-              if (_windowStatus != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  color: (_remaining ?? 1) <= 0 ? Colors.orange.withValues(alpha: 0.15) : null,
-                  child: Text(
-                    _windowSummary,
-                    style: const TextStyle(fontSize: 12, color: Colors.white70),
-                  ),
-                ),
-              Expanded(
-                child: groups.isEmpty
-                    ? const EmptyState(
-                        title: 'No snaps yet',
-                        subtitle: 'Stories from your university appear here and expire automatically',
-                        icon: Icons.auto_stories_outlined,
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.only(top: 16, bottom: 24),
-                        itemCount: groups.length,
-                        itemBuilder: (_, index) => _storyTile(groups[index]),
-                      ),
-              ),
-            ],
+        error: (error, _) {
+          // A Firestore rule/index rejection is not a story failure: the
+          // provider falls back to the Worker feed. Keep the tray usable if a
+          // late error event reaches the widget tree.
+          if (_isFirestorePermissionFailure(error)) {
+            return _storyBody(const <UniqSnap>[], viewed);
+          }
+          return ErrorState(
+            message: 'Could not load stories: $error',
+            onRetry: () => ref.invalidate(uniqsnapInboxStreamProvider),
           );
         },
+        data: (items) => _storyBody(items, viewed),
       ),
+    );
+  }
+
+  Widget _storyBody(List<UniqSnap> items, Set<String> viewed) {
+    final flagged = visibleStorySnaps(items, _hiddenIds).map((snap) {
+      return snap.copyWith(
+        viewedByMe: snap.viewedByMe || viewed.contains(snap.id),
+      );
+    }).toList();
+    final groups = groupSnapsBySender(flagged);
+    return Column(
+      children: [
+        if (_windowStatus != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            color: (_remaining ?? 1) <= 0 ? Colors.orange.withValues(alpha: 0.15) : null,
+            child: Text(
+              _windowSummary,
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ),
+        Expanded(
+          child: groups.isEmpty
+              ? const EmptyState(
+                  title: 'No snaps yet',
+                  subtitle: 'Stories from your university appear here and expire automatically',
+                  icon: Icons.auto_stories_outlined,
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(top: 16, bottom: 24),
+                  itemCount: groups.length,
+                  itemBuilder: (_, index) => _storyTile(groups[index]),
+                ),
+        ),
+      ],
     );
   }
 
@@ -447,10 +465,10 @@ class _StoryViewerState extends State<_StoryViewer>
       final session = await widget.openSnap(snap);
       if (!mounted || token != _loadToken) return;
       if (session == null) {
-        setState(() {
-          _loading = false;
-          _error = 'This story is no longer available.';
-        });
+        // `openSnap` already handled the reason (including a 409 "Already
+        // viewed", which hides the snap locally). Advance without surfacing a
+        // stale error over the next story.
+        setState(() => _loading = false);
         await _advance();
         return;
       }

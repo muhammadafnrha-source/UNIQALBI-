@@ -4,7 +4,14 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { Env, ProviderProfile, Variables } from "../types";
 import { Errors } from "../types";
-import { requireActiveProvider } from "../middleware/auth";
+import {
+  assertProviderCategoryAssignment,
+  canonicalServiceKey,
+  requireActiveProvider,
+  resolveProviderServiceKeys,
+} from "../middleware/auth";
+
+import { isSupportedServiceKey } from "../services/catalog";
 import {
   auditMutation,
   getDocument,
@@ -25,23 +32,42 @@ function profile(c: any): ProviderProfile {
 }
 
 function providerUniversity(c: any): string {
-  const user = c.get("user");
-  const universityId = user.universityId ?? profile(c).universityId;
+  const p = profile(c);
+  const universityId = p.universityId ?? c.get("user")?.universityId;
   if (!universityId) throw Errors.forbidden("No university scope");
   return universityId;
 }
 
+/** Only provider-owned identifiers count; an employer/student id does not. */
 async function isProviderOrder(c: any, doc: Record<string, any>): Promise<boolean> {
   const uid = profile(c).uid;
-  if (
-    doc.providerId === uid ||
-    doc.vendorId === uid ||
-    doc.employerId === uid ||
-    doc.ownerId === uid
-  ) {
+  if (doc.providerId === uid || doc.vendorId === uid || doc.ownerId === uid) {
     return true;
   }
   return isVendorOwner(c.env, uid, doc);
+}
+
+function orderServiceKeyFor(collection: string, doc: Record<string, any>): string | null {
+  const key = canonicalServiceKey(orderServiceKey(collection, doc));
+  return key && isSupportedServiceKey(key) ? key : null;
+}
+
+/** A loaded doc must be a same-university, provider-owned, assigned order. */
+async function assertProviderOrderScope(
+  c: any,
+  collection: string,
+  doc: Record<string, any>,
+): Promise<void> {
+  const universityId = providerUniversity(c);
+  if (!doc.universityId || doc.universityId !== universityId) {
+    throw Errors.forbidden("Cross-university access denied");
+  }
+  if (!(await isProviderOrder(c, doc))) {
+    throw Errors.forbidden("Order does not belong to provider");
+  }
+  const key = orderServiceKeyFor(collection, doc);
+  if (!key) throw Errors.validation("Unsupported order collection");
+  await assertProviderCategoryAssignment(c, key, doc.categoryId ? String(doc.categoryId) : null);
 }
 
 const statusSchema = z.object({ status: z.string().min(1).max(64) });
@@ -49,7 +75,13 @@ const statusSchema = z.object({ status: z.string().min(1).max(64) });
 providerOrderRoutes.get("/orders", async (c) => {
   const universityId = providerUniversity(c);
   const status = c.req.query("status");
-  const serviceKey = c.req.query("serviceKey");
+  const requestedKey = c.req.query("serviceKey");
+  const requested = requestedKey ? canonicalServiceKey(requestedKey) : null;
+  const assigned = await resolveProviderServiceKeys(c);
+  // Query input is a filter only. It can never widen the provider's scope.
+  if (requested && !assigned.includes(requested)) {
+    throw Errors.forbidden(`Provider is not assigned to ${requestedKey}`);
+  }
   const limitRaw = parseInt(c.req.query("limit") ?? "100", 10);
   const limit = Math.min(Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 100, 500);
 
@@ -61,7 +93,10 @@ providerOrderRoutes.get("/orders", async (c) => {
       const owned: Record<string, any>[] = [];
       for (const doc of docs) {
         if (doc.archivedAt || doc.hiddenForProvider === true || doc.hiddenForAdmin === true) continue;
-        if (serviceKey && orderServiceKey(collection, doc) !== serviceKey) continue;
+        if (!doc.universityId || doc.universityId !== universityId) continue;
+        const key = orderServiceKeyFor(collection, doc);
+        if (!key || !assigned.includes(key)) continue;
+        if (requested && requested !== key) continue;
         if (await isProviderOrder(c, doc)) owned.push(doc);
       }
       return owned.map((doc) => orderItemView(String(doc.id ?? ""), collection, doc));
@@ -87,10 +122,7 @@ providerOrderRoutes.patch("/orders/:collection/:id/status", async (c) => {
 
   const doc = await getDocument(c.env, `${collection}/${encodeURIComponent(id)}`);
   if (!doc) throw Errors.notFound("Order not found");
-  if (doc.universityId && doc.universityId !== providerUniversity(c)) {
-    throw Errors.forbidden("Cross-university access denied");
-  }
-  if (!(await isProviderOrder(c, doc))) throw Errors.forbidden("Order does not belong to provider");
+  await assertProviderOrderScope(c, collection, doc);
   if (doc.archivedAt || doc.hiddenForProvider === true) throw Errors.validation("Order is archived");
   const current = String(doc.status ?? "");
   if (!config.transitions[current]?.includes(status)) {
@@ -120,10 +152,7 @@ providerOrderRoutes.post("/orders/:collection/:id/archive", async (c) => {
   const id = c.req.param("id");
   const doc = await getDocument(c.env, `${collection}/${encodeURIComponent(id)}`);
   if (!doc) throw Errors.notFound("Order not found");
-  if (doc.universityId && doc.universityId !== providerUniversity(c)) {
-    throw Errors.forbidden("Cross-university access denied");
-  }
-  if (!(await isProviderOrder(c, doc))) throw Errors.forbidden("Order does not belong to provider");
+  await assertProviderOrderScope(c, collection, doc);
 
   const archivedAt = new Date().toISOString();
   await patchDocument(c.env, `${collection}/${encodeURIComponent(id)}`, {

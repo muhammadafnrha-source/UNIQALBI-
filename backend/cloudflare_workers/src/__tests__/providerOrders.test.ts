@@ -4,6 +4,7 @@ import { Hono } from "hono";
 const firestore = vi.hoisted(() => ({
   auditMutation: vi.fn(async () => undefined),
   getDocument: vi.fn(),
+  listDocuments: vi.fn(async () => []),
   patchDocument: vi.fn(async () => undefined),
   queryDocuments: vi.fn(async () => []),
 }));
@@ -142,5 +143,74 @@ describe("provider orders API", () => {
       archivedBy: "p1",
       hiddenForProvider: true,
     });
+  });
+
+  it("never lists other service categories, even when the provider id matches", async () => {
+    (firestore.queryDocuments as any).mockImplementation(async (_env: Env, collection: string) => {
+      if (collection === "food_orders") return [orderDoc()];
+      if (collection === "transport_bookings") {
+        return [orderDoc({ id: "transport-1", serviceKey: "transport", status: "pending" })];
+      }
+      if (collection === "accommodation_requests") {
+        return [orderDoc({ id: "stay-1", serviceKey: "accommodation", status: "pending" })];
+      }
+      if (collection === "medical_appointments") {
+        return [orderDoc({ id: "health-1", serviceKey: "healthcare", status: "requested" })];
+      }
+      if (collection === "job_applications") {
+        return [orderDoc({ id: "job-1", serviceKey: "jobs", status: "applied" })];
+      }
+      return [];
+    });
+    const res = await app.request("/provider/orders", {}, env);
+    expect(res.status).toBe(200);
+    const data = ((await res.json()) as any).data;
+    expect(data.map((item: any) => item.id)).toEqual(["order-1"]);
+    expect(data.every((item: any) => item.serviceKey === "food")).toBe(true);
+  });
+
+  it("rejects a requested serviceKey that is not assigned to the provider", async () => {
+    const res = await app.request("/provider/orders?serviceKey=transport", {}, env);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as any).error.message).toContain("not assigned to transport");
+    expect(firestore.queryDocuments).not.toHaveBeenCalled();
+  });
+
+  it("rejects status changes on another category owned by the provider", async () => {
+    (firestore.getDocument as any).mockResolvedValue(
+      orderDoc({ serviceKey: "transport", status: "pending" }),
+    );
+    const res = await app.request("/provider/orders/transport_bookings/order-1/status", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "confirmed" }),
+    }, env);
+    expect(res.status).toBe(403);
+    expect(firestore.patchDocument).not.toHaveBeenCalled();
+  });
+
+  it("rejects archive when the university is missing", async () => {
+    (firestore.getDocument as any).mockResolvedValue(orderDoc({ universityId: undefined }));
+    const res = await app.request("/provider/orders/food_orders/order-1/archive", {
+      method: "POST",
+    }, env);
+    expect(res.status).toBe(403);
+    expect(firestore.patchDocument).not.toHaveBeenCalled();
+  });
+
+  it("does not treat an employer id as provider ownership", async () => {
+    (firestore.getDocument as any).mockResolvedValue({
+      ...orderDoc(),
+      providerId: "p2",
+      vendorId: "p2",
+      employerId: "p1",
+    });
+    const res = await app.request("/provider/orders/job_applications/order-1/status", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "reviewing" }),
+    }, env);
+    expect(res.status).toBe(403);
+    expect(firestore.patchDocument).not.toHaveBeenCalled();
   });
 });

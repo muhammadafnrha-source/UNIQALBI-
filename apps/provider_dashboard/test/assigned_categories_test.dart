@@ -36,4 +36,16 @@ void main() {
   test('no categories are produced without assignments', () {
     expect(resolveAssignedCategories([], catalog), isEmpty);
   });
+
+  test('assigned document ids resolve without falling back to all services', () {
+    final categories = resolveAssignedCategories(
+      const <String>[],
+      catalog,
+      assignedCategoryIds: const <String>['cat-food'],
+    );
+    expect(categories, hasLength(1));
+    expect(categories.single.key, 'food');
+    expect(categories.single.id, 'cat-food');
+    expect(categories.single.name, 'Food');
+  });
 }

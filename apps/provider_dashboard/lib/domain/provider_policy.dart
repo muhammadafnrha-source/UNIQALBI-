@@ -19,6 +19,7 @@ class ProviderGateResult {
     required this.message,
     this.universityId,
     this.assignedCategoryKeys = const <String>[],
+    this.assignedCategoryIds = const <String>[],
     this.displayName,
   });
 
@@ -26,6 +27,7 @@ class ProviderGateResult {
   final String message;
   final String? universityId;
   final List<String> assignedCategoryKeys;
+  final List<String> assignedCategoryIds;
   final String? displayName;
 
   bool get isActive => state == ProviderAccessState.active;
@@ -137,6 +139,7 @@ ProviderGateResult evaluateProviderAccess({
     message: 'Provider access granted.',
     universityId: university,
     assignedCategoryKeys: _stringList(providerDoc['serviceCategoryKeys']),
+    assignedCategoryIds: _stringList(providerDoc['serviceCategoryIds']),
     displayName: _text(providerDoc['displayName']) ?? _text(userDoc['displayName']),
   );
 }
@@ -206,25 +209,48 @@ class ProviderCategory {
   String toString() => '$name ($key)';
 }
 
-/// Maps assigned keys to live `service_categories` documents. Names always
-/// come from Firestore (or a humanized fallback) — never from a raw document ID.
+/// Canonical service keys exposed by the public catalog. Aliases such as
+/// `housing`/`health` are handled by [canonicalServiceKey].
+const Set<String> supportedServiceKeys = <String>{
+  'food',
+  'transport',
+  'accommodation',
+  'healthcare',
+  'jobs',
+  'community',
+  'uniqsnap',
+  'kalbi_ai',
+  'drone_delivery',
+};
+
+/// Maps assigned keys and assigned `serviceCategoryIds` to live
+/// `service_categories` documents. Names always come from Firestore (or a
+/// humanized fallback) — never from a raw document ID. Unknown assignment ids
+/// are ignored so they cannot broaden the visible category list.
 List<ProviderCategory> resolveAssignedCategories(
   Iterable<String> assignedKeys,
-  Iterable<Map<String, dynamic>> serviceCategoryDocs,
-) {
+  Iterable<Map<String, dynamic>> serviceCategoryDocs, {
+  Iterable<String> assignedCategoryIds = const <String>[],
+}) {
   final byKey = <String, Map<String, dynamic>>{};
+  final byId = <String, Map<String, dynamic>>{};
   for (final doc in serviceCategoryDocs) {
     final rawKey = _text(doc['key']) ?? _text(doc['id']);
     if (rawKey == null) continue;
-    byKey[canonicalServiceKey(rawKey)] = doc;
+    final key = canonicalServiceKey(rawKey);
+    if (key.isNotEmpty && supportedServiceKeys.contains(key)) byKey[key] = doc;
+    final id = _text(doc['id']);
+    if (id != null && id.isNotEmpty) byId[id] = doc;
   }
 
+  final assigned = <String>{...assignedKeys, ...assignedCategoryIds};
   final seen = <String>{};
   final categories = <ProviderCategory>[];
-  for (final raw in assignedKeys) {
-    final key = canonicalServiceKey(raw);
-    if (key.isEmpty || !seen.add(key)) continue;
-    final doc = byKey[key];
+  for (final raw in assigned) {
+    final doc = byId[raw] ?? byKey[canonicalServiceKey(raw)];
+    final rawKey = _text(doc?['key']) ?? _text(doc?['id']) ?? raw;
+    final key = canonicalServiceKey(rawKey);
+    if (key.isEmpty || !supportedServiceKeys.contains(key) || !seen.add(key)) continue;
     final status = _text(doc?['status']) ?? 'active';
     if (status == 'inactive' || status == 'disabled') continue;
     categories.add(ProviderCategory(

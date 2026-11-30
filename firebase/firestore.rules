@@ -226,9 +226,12 @@ service cloud.firestore {
     match /uniqsnap/{id} {
       allow read: if isSignedIn() && (
         isSuper()
-        || resource.data.senderId == uid()
+        // Legacy snaps may not have senderId/recipientId at all. A bare field
+        // access would raise an evaluation error for the whole query, so every
+        // read uses .get() with a neutral default.
+        || resource.data.get('senderId', '') == uid()
         // Legacy DM snaps stay readable by their original recipient.
-        || resource.data.recipientId == uid()
+        || resource.data.get('recipientId', '') == uid()
         // University-scoped snaps: only active/expired metadata is exposed.
         || (resource.data.get('audience', null) == 'university'
             && sameUniversity(resource)

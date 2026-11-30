@@ -39,6 +39,11 @@ async function run() {
     universityId: "uni-a",
     status: "active",
   });
+  await seed("student-d", {
+    role: "student",
+    universityId: "uni-b",
+    status: "active",
+  });
   await seed("escalate-me", {
     role: "student",
     universityId: "uni-a",
@@ -87,6 +92,47 @@ async function run() {
       senderId: "student-a",
       universityId: "uni-a",
       viewedAt: new Date(),
+    });
+    // Exact fixtures for the Student App story-tray query. No recipientId on
+    // the university-scoped rows: a bare field read in the rules would error.
+    await ctx.firestore().doc("uniqsnap/snap-university-a").set({
+      id: "snap-university-a",
+      senderId: "student-c",
+      universityId: "uni-a",
+      audience: "university",
+      mediaType: "photo",
+      status: "active",
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    await ctx.firestore().doc("uniqsnap/snap-university-b").set({
+      id: "snap-university-b",
+      senderId: "student-d",
+      universityId: "uni-b",
+      audience: "university",
+      mediaType: "photo",
+      status: "active",
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    await ctx.firestore().doc("uniqsnap/snap-legacy-no-recipient").set({
+      id: "snap-legacy-no-recipient",
+      universityId: "uni-a",
+      audience: "university",
+      mediaType: "photo",
+      status: "active",
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    await ctx.firestore().doc("uniqsnap/snap-expired-a").set({
+      id: "snap-expired-a",
+      senderId: "student-c",
+      universityId: "uni-a",
+      audience: "university",
+      mediaType: "photo",
+      status: "expired",
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() - 1000),
     });
     await ctx.firestore().doc("community_posts/post-a").set({
       authorId: "student-a", universityId: "uni-a", scope: "university", status: "published",
@@ -184,6 +230,30 @@ async function run() {
     }),
   );
   await assertFails(viewRef.update({ viewedAt: new Date() }));
+  await assertFails(snapRef.delete());
+  await assertFails(viewRef.delete());
+
+  // --- Exact Student App story-tray query: tenant + audience + status ---
+  const storyTray = (db, universityId) =>
+    db.collection("uniqsnap")
+      .where("universityId", "==", universityId)
+      .where("audience", "==", "university")
+      .where("status", "==", "active")
+      .orderBy("createdAt", "desc");
+
+  const trayA = await assertSucceeds(storyTray(student, "uni-a").get());
+  const idsA = trayA.docs.map((doc) => doc.id);
+  assert(idsA.includes("snap-university-a"), "uni-a student must see the active uni-a snap");
+  assert(idsA.includes("snap-legacy-no-recipient"), "a missing recipientId must not error");
+  assert(!idsA.includes("snap-university-b"), "uni-b snap leaked into uni-a tray");
+  assert(!idsA.includes("snap-expired-a"), "expired snap leaked into the active tray");
+  await assertFails(storyTray(otherStudent, "uni-a").get());
+  const trayB = await assertSucceeds(storyTray(otherStudent, "uni-b").get());
+  assert(trayB.docs.some((doc) => doc.id === "snap-university-b"));
+  assert(!trayB.docs.some((doc) => doc.id === "snap-university-a"));
+  await assertSucceeds(sameUniStudent.doc("uniqsnap/snap-university-a").get());
+  await assertFails(otherStudent.doc("uniqsnap/snap-university-a").get());
+  await assertSucceeds(student.doc("uniqsnap/snap-legacy-no-recipient").get());
 
   // --- Server-only collections ---
   await assertFails(student.collection("deletion_jobs").get());

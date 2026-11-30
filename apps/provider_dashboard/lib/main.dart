@@ -15,6 +15,7 @@ Future<void> _initializeFirebase() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installBrandedErrorBuilder();
   runApp(StartupGate<void>(
     initializer: _initializeFirebase,
     message: 'Starting UniQalbi Provider…',

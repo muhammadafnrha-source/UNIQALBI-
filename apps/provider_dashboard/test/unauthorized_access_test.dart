@@ -120,6 +120,60 @@ void main() {
     expect(categories.single.key, 'accommodation');
   });
 
+  test('serviceCategoryIds from the provider profile resolve to real documents', () {
+    final categories = resolveAssignedCategories(
+      const <String>[],
+      const <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'cat-food-1',
+          'key': 'food',
+          'name': 'Campus Food',
+          'status': 'active',
+        },
+        <String, dynamic>{
+          'id': 'cat-jobs-1',
+          'key': 'jobs',
+          'name': 'Campus Jobs',
+          'status': 'active',
+        },
+      ],
+      assignedCategoryIds: const <String>['cat-food-1'],
+    );
+    expect(categories, hasLength(1));
+    expect(categories.single.key, 'food');
+    expect(categories.single.id, 'cat-food-1');
+    expect(categories.single.name, 'Campus Food');
+  });
+
+  test('unknown assignment ids do not add categories', () {
+    final categories = resolveAssignedCategories(
+      const <String>[],
+      const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'cat-food-1', 'key': 'food', 'name': 'Food', 'status': 'active'},
+      ],
+      assignedCategoryIds: const <String>['not-a-category'],
+    );
+    expect(categories, isEmpty);
+  });
+
+  test('provider gate carries serviceCategoryIds for order and listing scope', () {
+    final result = evaluateProviderAccess(
+      uid: 'p1',
+      claims: const <String, dynamic>{'role': 'provider', 'universityId': 'uni-1'},
+      userDoc: const <String, dynamic>{'role': 'provider', 'universityId': 'uni-1'},
+      providerDoc: const <String, dynamic>{
+        'status': 'active',
+        'approved': true,
+        'universityId': 'uni-1',
+        'serviceCategoryKeys': <String>[],
+        'serviceCategoryIds': <String>['cat-food-1'],
+      },
+    );
+    expect(result.state, ProviderAccessState.active);
+    expect(result.assignedCategoryKeys, isEmpty);
+    expect(result.assignedCategoryIds, <String>['cat-food-1']);
+  });
+
   test('admin claims cannot pass the provider gate', () {
     final result = evaluateProviderAccess(
       uid: 'uid-admin',

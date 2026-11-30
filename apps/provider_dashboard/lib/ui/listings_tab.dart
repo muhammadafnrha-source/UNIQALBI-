@@ -448,13 +448,28 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      if (mounted) setState(() => _error = 'Check the highlighted fields and try again.');
+      return;
+    }
+    // A food listing must use a real meal-category document id from the picker.
+    if (widget.category.key == 'food' && (_categoryId ?? '').trim().isEmpty) {
+      if (mounted) setState(() => _error = 'Select a meal category before saving.');
+      return;
+    }
     final originalMinor = parsePriceToMinor(_price.text);
     final offerMinor = _offerPrice.text.trim().isEmpty
         ? null
         : parsePriceToMinor(_offerPrice.text);
     if (originalMinor == null || (_offerPrice.text.trim().isNotEmpty && offerMinor == null)) {
       setState(() => _error = 'Enter a valid price.');
+      return;
+    }
+    final categoryId = widget.category.key == 'food'
+        ? (_categoryId ?? '').trim()
+        : widget.category.id.trim();
+    if (categoryId.isEmpty) {
+      if (mounted) setState(() => _error = 'Select a category before saving.');
       return;
     }
     setState(() {
@@ -473,9 +488,7 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
         currency: _currency,
         // Food IDs come from the live meal-category picker; every other
         // service uses the real service_categories document ID.
-        categoryId: widget.category.key == 'food'
-            ? (_categoryId ?? widget.category.id)
-            : widget.category.id,
+        categoryId: categoryId,
         imageUrl: _imageUrl,
         available: _available,
         ingredients: parseCsvStrings(_ingredients.text),
@@ -545,14 +558,16 @@ class _ListingEditorDialogState extends State<_ListingEditorDialog> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    DropdownButtonFormField<String>(
-                      value: _currency,
-                      decoration: const InputDecoration(labelText: 'Currency', border: OutlineInputBorder()),
-                      items: const [
-                        DropdownMenuItem(value: 'LKR', child: Text('LKR')),
-                        DropdownMenuItem(value: 'USD', child: Text('USD')),
-                      ],
-                      onChanged: (value) => setState(() => _currency = value ?? 'LKR'),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _currency,
+                        decoration: const InputDecoration(labelText: 'Currency', border: OutlineInputBorder()),
+                        items: const [
+                          DropdownMenuItem(value: 'LKR', child: Text('LKR')),
+                          DropdownMenuItem(value: 'USD', child: Text('USD')),
+                        ],
+                        onChanged: (value) => setState(() => _currency = value ?? 'LKR'),
+                      ),
                     ),
                   ],
                 ),

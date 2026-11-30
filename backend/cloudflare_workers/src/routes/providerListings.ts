@@ -12,8 +12,12 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { Env, Variables, ProviderProfile } from "../types";
 import { Errors } from "../types";
-import { assertProviderCategory, requireActiveProvider } from "../middleware/auth";
-import { isFoodCategoryKey } from "../services/catalog";
+import {
+  assertProviderCategoryAssignment,
+  canonicalServiceKey,
+  requireActiveProvider,
+} from "../middleware/auth";
+import { isFoodCategoryKey, isSupportedServiceKey } from "../services/catalog";
 import {
   auditMutation,
   createDocument,
@@ -108,11 +112,41 @@ function profile(c: any): ProviderProfile {
   return value;
 }
 
-function checkScope(p: ProviderProfile, universityId: string, serviceKey: string) {
-  if (!p.universityId || p.universityId !== universityId) {
+/** Claims first, provider profile fallback; requireActiveProvider rejects mismatches. */
+function providerUniversity(c: any, p: ProviderProfile): string {
+  const universityId = c.get("user")?.universityId ?? p.universityId;
+  if (!universityId) throw Errors.forbidden("No university scope");
+  if (p.universityId && p.universityId !== universityId) {
     throw Errors.forbidden("Listing university does not match provider");
   }
-  assertProviderCategory(p, serviceKey);
+  return universityId;
+}
+
+async function checkScope(c: any, serviceKey: string, categoryId?: string | null) {
+  const p = profile(c);
+  providerUniversity(c, p);
+  await assertProviderCategoryAssignment(c, serviceKey, categoryId);
+}
+
+/**
+ * Food categories are live Firestore documents; seeded ids are also accepted
+ * for projects that have no custom meal categories yet.
+ */
+async function assertCategoryId(c: any, serviceKey: string, categoryId?: string | null) {
+  const key = canonicalServiceKey(serviceKey);
+  if (!key || !isSupportedServiceKey(key)) {
+    throw Errors.validation("Unsupported service category");
+  }
+  if (!categoryId || !categoryId.trim()) {
+    throw Errors.validation("categoryId is required for a selected category");
+  }
+  if (key === "food") {
+    if (isFoodCategoryKey(categoryId)) return;
+    const docs = await listDocuments(c.env, "food_categories?pageSize=500").catch(() => []);
+    if (!docs.some((doc) => String(doc.id ?? doc.key ?? "") === categoryId)) {
+      throw Errors.validation("Invalid food category");
+    }
+  }
 }
 
 /** Flat listing shape consumed by ServiceListing.fromJson in the dashboards. */
@@ -192,12 +226,9 @@ providerRoutes.post("/listings", async (c) => {
   const parsed = listingSchema.safeParse(await c.req.json());
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
   const body = parsed.data;
-  const universityId = user.universityId ?? p.universityId;
-  if (!universityId) throw Errors.forbidden("No university scope");
-  checkScope(p, universityId, body.serviceKey);
-  if (body.serviceKey === "food" && body.categoryId && !isFoodCategoryKey(body.categoryId)) {
-    throw Errors.validation("Invalid food category");
-  }
+  const universityId = providerUniversity(c, p);
+  await checkScope(c, body.serviceKey, body.categoryId);
+  await assertCategoryId(c, body.serviceKey, body.categoryId);
   const pricing = resolvePricing({
     originalPriceMinor: body.originalPriceMinor,
     offerPriceMinor: body.offerPriceMinor,
@@ -237,10 +268,11 @@ async function updateListing(c: any, id: string, body: unknown) {
   if (!parsed.success) throw Errors.validation("Invalid listing", parsed.error.flatten());
   const patch = parsed.data;
   const serviceKey = String(patch.serviceKey ?? doc.serviceKey ?? "");
-  const universityId = user.universityId ?? p.universityId ?? String(doc.universityId ?? "");
-  checkScope(p, universityId, serviceKey);
-  if (serviceKey === "food" && patch.categoryId && !isFoodCategoryKey(String(patch.categoryId))) {
-    throw Errors.validation("Invalid food category");
+  const categoryId = patch.categoryId === undefined ? String(doc.categoryId ?? "") : patch.categoryId;
+  providerUniversity(c, p);
+  await checkScope(c, serviceKey, categoryId);
+  if (patch.categoryId !== undefined) {
+    await assertCategoryId(c, serviceKey, patch.categoryId);
   }
   const pricing = resolvePricing(
     {

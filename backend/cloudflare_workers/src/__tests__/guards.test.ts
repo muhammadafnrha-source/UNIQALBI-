@@ -1,22 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 
 const getDocumentMock = vi.hoisted(() => vi.fn());
+const listDocumentsMock = vi.hoisted(
+  () => vi.fn(async (): Promise<Array<Record<string, any>>> => []),
+);
 const verifyTokenMock = vi.hoisted(() => vi.fn());
-vi.mock("../services/firestoreDocs", () => ({ getDocument: getDocumentMock }));
+vi.mock("../services/firestoreDocs", () => ({
+  getDocument: getDocumentMock,
+  listDocuments: listDocumentsMock,
+}));
 vi.mock("../security/firebaseAuth", () => ({ verifyFirebaseIdToken: verifyTokenMock }));
 import type { Env, AuthedUser, Variables } from "../types";
 import {
   ADMIN_ROLES,
   ORDERS_ADMIN_ROLES,
   assertProviderCategory,
+  assertProviderCategoryAssignment,
   assertUniversityScope,
   authMiddleware,
+  canonicalServiceKey,
   isPlatformRole,
   requireActiveProvider,
   requireAdminRoles,
   requirePermission,
   requireRole,
   requireSuperAdmin,
+  resolveProviderServiceKeys,
 } from "../middleware/auth";
 import { isAllowedOrigin, resolveCorsOrigin } from "../security/cors";
 
@@ -78,6 +87,36 @@ describe("role and scope guards", () => {
     };
     expect(() => assertProviderCategory(profile, "food")).not.toThrow();
     expect(() => assertProviderCategory(profile, "transport")).toThrow(/not assigned/);
+  });
+
+  it("accepts serviceCategoryIds and canonical catalog aliases without broadening access", () => {
+    const byIds = {
+      uid: "u1", email: null, displayName: "", universityId: "uni-a",
+      serviceCategoryKeys: [], serviceCategoryIds: ["food"], status: "active", approved: true,
+    };
+    const housing = { ...byIds, serviceCategoryKeys: ["housing"], serviceCategoryIds: [] };
+    expect(canonicalServiceKey("housing")).toBe("accommodation");
+    expect(canonicalServiceKey("HEALTH")).toBe("healthcare");
+    expect(() => assertProviderCategory(byIds, "food")).not.toThrow();
+    expect(() => assertProviderCategory(byIds, "jobs")).toThrow(/not assigned/);
+    expect(() => assertProviderCategory(housing, "accommodation")).not.toThrow();
+  });
+
+  it("maps real category document ids only when they are assigned", async () => {
+    const c = context(user("provider"));
+    (c as any).set("providerProfile", {
+      uid: "u1", email: null, displayName: "", universityId: "uni-a",
+      serviceCategoryKeys: [], serviceCategoryIds: ["cat-food"], status: "active", approved: true,
+    });
+    listDocumentsMock.mockResolvedValue([
+      { id: "cat-food", key: "food", status: "active" },
+      { id: "cat-jobs", key: "jobs", status: "active" },
+    ]);
+    await expect(resolveProviderServiceKeys(c as any)).resolves.toEqual(["food"]);
+    await expect(assertProviderCategoryAssignment(c as any, "food")).resolves.toBeUndefined();
+    await expect(assertProviderCategoryAssignment(c as any, "jobs")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
   });
 
   it("requires an active and approved provider profile", async () => {

@@ -47,6 +47,7 @@ class FakeProviderOrdersApi extends WorkerApiClient {
         );
 
   final List<Map<String, dynamic>> orders;
+  final List<String?> requestedServiceKeys = <String?>[];
   int archiveCalls = 0;
   int statusCalls = 0;
   String? lastCollection;
@@ -57,11 +58,13 @@ class FakeProviderOrdersApi extends WorkerApiClient {
     String? serviceKey,
     String? status,
     int limit = 100,
-  }) async =>
-      orders
-          .where((order) => serviceKey == null || '${order['serviceKey']}' == serviceKey)
-          .where((order) => status == null || '${order['status']}' == status)
-          .toList();
+  }) async {
+    requestedServiceKeys.add(serviceKey);
+    return orders
+        .where((order) => serviceKey == null || '${order['serviceKey']}' == serviceKey)
+        .where((order) => status == null || '${order['status']}' == status)
+        .toList();
+  }
 
   @override
   Future<Map<String, dynamic>> updateOrderStatus(
@@ -195,6 +198,58 @@ void main() {
       expect(api.archiveCalls, 1);
       expect(api.lastCollection, 'food_orders');
       expect(api.lastOrderId, 'o1');
+    });
+
+    testWidgets('shows only assigned services and hides foreign-category orders', (tester) async {
+      final api = FakeProviderOrdersApi(orders: <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'food-1',
+          'collection': 'food_orders',
+          'serviceKey': 'food',
+          'status': 'pending',
+        },
+        <String, dynamic>{
+          'id': 'transport-1',
+          'collection': 'transport_bookings',
+          'serviceKey': 'transport',
+          'status': 'pending',
+        },
+        <String, dynamic>{
+          'id': 'jobs-1',
+          'collection': 'job_applications',
+          'serviceKey': 'jobs',
+          'status': 'applied',
+        },
+      ]);
+      await pumpTab(tester, api);
+
+      expect(find.text('Order #food-1'), findsOneWidget);
+      expect(find.text('Order #transpor…'), findsNothing);
+      expect(find.text('Order #jobs-1'), findsNothing);
+      expect(find.text('Transport'), findsNothing);
+      expect(find.text('Jobs'), findsNothing);
+      expect(find.text('Food'), findsWidgets);
+      expect(api.requestedServiceKeys.every((key) => key == null || key == 'food'), isTrue);
+    });
+
+    testWidgets('shows a single empty state when no services are assigned', (tester) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      final api = FakeProviderOrdersApi();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: ProviderOrdersTab(api: api, categories: const <ProviderCategory>[]),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('No assigned services'), findsOneWidget);
+      expect(find.text('All'), findsNothing);
+      expect(find.text('Food'), findsNothing);
+      expect(find.text('Transport'), findsNothing);
+      expect(find.text('Accommodation'), findsNothing);
+      expect(find.text('Healthcare'), findsNothing);
+      expect(find.text('Jobs'), findsNothing);
     });
   });
 }

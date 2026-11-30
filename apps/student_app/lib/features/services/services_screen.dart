@@ -6,6 +6,7 @@ import 'package:uniqalbi_design_system/design_system.dart';
 
 import '../../services/realtime_providers.dart';
 import '../../utils/app_helpers.dart';
+import 'service_icons.dart';
 
 class ServicesScreen extends ConsumerWidget {
   const ServicesScreen({super.key});
@@ -51,7 +52,7 @@ class ServicesScreen extends ConsumerWidget {
                   final category = items[index];
                   return ServiceTile(
                     label: category.name,
-                    icon: serviceIconFor(category.key),
+                    icon: serviceIconForCategory(icon: category.icon, key: category.key),
                     onTap: () => context.go(serviceRouteFor(category.key)),
                   );
                 },

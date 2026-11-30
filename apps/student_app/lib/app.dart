@@ -22,8 +22,14 @@ final ThemeData _darkTheme = AppTheme.dark();
 
 /// Called from `main()` before `runApp()` so any build exception has a visible
 /// branded error state instead of Flutter's grey/blank screen.
-void installGlobalErrorBuilder() {
-  ErrorWidget.builder = _globalErrorBuilder;
+void installGlobalErrorBuilder() => installBrandedErrorBuilder();
+
+/// Firestore values are untrusted: a malformed university id must never turn
+/// into a build-time cast error on the very first frame.
+String? universityIdFrom(Object? data) {
+  if (data is! Map) return null;
+  final value = data['universityId'];
+  return value is String && value.isNotEmpty ? value : null;
 }
 
 class UniQalbiApp extends ConsumerWidget {
@@ -59,19 +65,6 @@ class UniQalbiApp extends ConsumerWidget {
   }
 }
 
-Widget _globalErrorBuilder(FlutterErrorDetails details) {
-  final message = details.exceptionAsString();
-  return Directionality(
-    textDirection: TextDirection.ltr,
-    child: Material(
-      color: const Color(0xFFFFEBEE),
-      child: ErrorState(
-        message: 'Something went wrong: $message',
-      ),
-    ),
-  );
-}
-
 /// Wires notification opens to GoRouter. Expensive startup work is deferred
 /// until after the first frame; topic changes follow the user document
 /// directly, so the whole university catalog is never awaited here.
@@ -96,8 +89,11 @@ class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
     super.initState();
     final service = ref.read(notificationServiceProvider);
     _opened = service.opened.listen((data) {
+      // Payloads come from FCM and can be arbitrary. Only navigate to routes
+      // that exist; otherwise fall back to the home screen.
       final resolved = notificationRoute(data);
-      widget.router.go(resolved['route']!);
+      final route = resolved['route'] ?? '/home';
+      widget.router.go(isAllowedNotificationRoute(route) ? route : '/home');
     });
     _foreground = service.foreground.listen((message) {
       if (!mounted) return;
@@ -117,9 +113,7 @@ class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
     ref.read(syncServiceProvider);
     await ref.read(notificationServiceProvider).init();
     if (!mounted) return;
-    _syncUniversityTopic(
-      ref.read(currentUserDocProvider).value?.data()?['universityId'] as String?,
-    );
+    _syncUniversityTopic(universityIdFrom(ref.read(currentUserDocProvider).value?.data()));
   }
 
   /// One topic update per actual value change; no duplicate calls from
@@ -143,7 +137,7 @@ class _NotificationBootstrapState extends ConsumerState<NotificationBootstrap> {
     final uid = ref.watch(authUidProvider);
     ref.listen(currentUserDocProvider, (_, next) {
       if (next.hasValue) {
-        _syncUniversityTopic(next.value?.data()?['universityId'] as String?);
+        _syncUniversityTopic(universityIdFrom(next.value?.data()));
       }
     });
 

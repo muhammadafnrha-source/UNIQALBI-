@@ -39,12 +39,22 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
   String? _error;
   String? _busyKey;
 
+  /// Only the provider's assigned categories. No fallback service keys: an
+  /// unassigned provider must never see another category's orders.
   List<String> get _services {
-    final keys = widget.categories.map((c) => canonicalServiceKey(c.key)).toList();
-    for (final fallback in const <String>['food', 'transport', 'accommodation', 'healthcare', 'jobs']) {
-      if (!keys.contains(fallback)) keys.add(fallback);
+    final keys = <String>[];
+    final seen = <String>{};
+    for (final category in widget.categories) {
+      final key = canonicalServiceKey(category.key);
+      if (key.isNotEmpty && seen.add(key)) keys.add(key);
     }
     return keys;
+  }
+
+  String get _effectiveServiceKey {
+    final key = _serviceKey;
+    if (key == 'all' || _services.contains(key)) return key;
+    return 'all';
   }
 
   @override
@@ -53,14 +63,24 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(covariant ProviderOrdersTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_effectiveServiceKey != _serviceKey) {
+      setState(() => _serviceKey = 'all');
+      _load();
+    }
+  }
+
   Future<void> _load({bool showLoading = true}) async {
     setState(() {
       if (showLoading) _loading = true;
       _error = null;
     });
     try {
+      final serviceKey = _effectiveServiceKey;
       final orders = await widget.api.getProviderOrders(
-        serviceKey: _serviceKey == 'all' ? null : _serviceKey,
+        serviceKey: serviceKey == 'all' ? null : serviceKey,
         status: _status == 'all' ? null : _status,
       );
       if (!mounted) return;
@@ -117,7 +137,9 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
 
   Future<void> _clearCompleted() async {
     if (_busyKey != null) return;
+    final allowed = _services.toSet();
     final completed = _orders
+        .where((order) => allowed.contains(canonicalServiceKey('${order['serviceKey'] ?? ''}')))
         .where((order) => '${order['status'] ?? ''}' == 'completed')
         .toList();
     if (completed.isEmpty) return;
@@ -164,12 +186,23 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
   @override
   Widget build(BuildContext context) {
     final services = _services;
-    final selectedTab = services.indexOf(_serviceKey);
+    if (services.isEmpty) {
+      return const EmptyState(
+        title: 'No assigned services',
+        subtitle: 'Ask an administrator to assign a service category to your provider account.',
+        icon: Icons.category_outlined,
+      );
+    }
+    final selected = _effectiveServiceKey;
+    final selectedTab = services.indexOf(selected);
+    final allowed = services.toSet();
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final order in _orders) {
       final key = canonicalServiceKey('${order['serviceKey'] ?? 'other'}');
+      if (!allowed.contains(key)) continue;
       groups.putIfAbsent(key, () => <Map<String, dynamic>>[]).add(order);
     }
+    final visibleOrders = groups.values.expand((orders) => orders).toList();
     return DefaultTabController(
       length: services.length + 1,
       child: Column(
@@ -193,7 +226,7 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
             isScrollable: true,
             onTap: (index) {
               final next = index == 0 ? 'all' : services[index - 1];
-              if (next == _serviceKey) return;
+              if (next == selected) return;
               setState(() => _serviceKey = next);
               _load();
             },
@@ -244,7 +277,7 @@ class _ProviderOrdersTabState extends State<ProviderOrdersTab> {
                 ? const LoadingState()
                 : _error != null
                     ? ErrorState(message: 'Could not load orders: $_error', onRetry: _load)
-                    : _orders.isEmpty
+                    : visibleOrders.isEmpty
                         ? const EmptyState(
                             title: 'No orders',
                             subtitle: 'No orders match the current filters.',

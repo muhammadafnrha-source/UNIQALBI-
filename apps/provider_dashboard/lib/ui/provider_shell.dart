@@ -111,7 +111,16 @@ class _ProviderShellState extends State<ProviderShell> {
             final docs = categorySnapshot.data!.docs
                 .map((doc) => <String, dynamic>{...doc.data(), 'id': doc.id})
                 .toList();
-            final categories = resolveAssignedCategories(widget.gate.assignedCategoryKeys, docs);
+            final categories = resolveAssignedCategories(
+              <String>{
+                ...widget.gate.assignedCategoryKeys,
+                ...data.profile.serviceCategoryKeys,
+              },
+              docs,
+              assignedCategoryIds: <String>{
+                ...widget.gate.assignedCategoryIds,
+              },
+            );
             if (categories.isEmpty) {
               return Scaffold(
                 appBar: _appBar(),

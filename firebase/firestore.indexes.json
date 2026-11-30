@@ -46,6 +46,12 @@
     ]},
     { "collectionGroup": "uniqsnap", "queryScope": "COLLECTION", "fields": [
       { "fieldPath": "universityId", "order": "ASCENDING" },
+      { "fieldPath": "audience", "order": "ASCENDING" },
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "createdAt", "order": "DESCENDING" }
+    ]},
+    { "collectionGroup": "uniqsnap", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "universityId", "order": "ASCENDING" },
       { "fieldPath": "status", "order": "ASCENDING" },
       { "fieldPath": "expiresAt", "order": "ASCENDING" }
     ]},

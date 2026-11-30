@@ -221,20 +221,43 @@ class WorkerApiClient {
       return response.data;
     } on DioException catch (error) {
       final status = error.response?.statusCode ?? 0;
-      final body = error.response?.data;
-      var code = status == 401 || status == 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED';
-      var message = status == 401 ? 'Please sign in again.' : 'Could not reach the server.';
-      if (body is Map) {
-        final detail = body['error'];
-        if (detail is Map) {
-          code = (detail['code'] as String?) ?? code;
-          message = (detail['message'] as String?) ?? message;
-        } else if (body['message'] is String) {
-          message = body['message'] as String;
-        }
-      }
-      throw WorkerApiException(status, code, message);
+      final parsed = _errorFromBody(error.response?.data, status);
+      throw WorkerApiException(status, parsed.$1, parsed.$2);
     }
+  }
+
+  /// Turns Worker error envelopes into actionable, user-visible text. Never
+  /// collapse validation/403/500 responses into a generic "no-op" failure.
+  static (String, String) _errorFromBody(dynamic body, int status) {
+    var code = status == 401 || status == 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED';
+    var message = status == 401
+        ? 'Please sign in again.'
+        : status == 403
+            ? 'You do not have permission to do that.'
+            : status >= 500
+                ? 'The server could not complete the request. Please try again.'
+                : status == 400
+                    ? 'The server rejected the request.'
+                    : 'Could not reach the server.';
+    if (body is Map) {
+      final detail = body['error'];
+      if (detail is Map) {
+        code = (detail['code'] as String?) ?? code;
+        message = (detail['message'] as String?) ?? message;
+        final details = detail['details'];
+        if (message.contains('Invalid listing') && details is Map) {
+          final fields = details['fieldErrors'];
+          if (fields is Map && fields.isNotEmpty) {
+            message = 'Invalid listing: ${fields.keys.join(', ')}';
+          }
+        }
+      } else if (detail is String && detail.isNotEmpty) {
+        message = detail;
+      } else if (body['message'] is String) {
+        message = body['message'] as String;
+      }
+    }
+    return (code, message);
   }
 
   static String? _text(dynamic value) {

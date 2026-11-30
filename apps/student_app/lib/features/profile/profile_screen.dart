@@ -15,6 +15,43 @@ import '../../utils/app_helpers.dart';
 import '../../utils/media_compressor.dart';
 import '../university/university_providers.dart';
 
+/// Thin seams around Firebase-backed services. Keeping them in the profile
+/// feature lets tests exercise sign-out without initialising Firebase plugins.
+abstract class ProfileAuthActions {
+  Future<void> signOut();
+}
+
+class FirebaseProfileAuthActions implements ProfileAuthActions {
+  FirebaseProfileAuthActions(this._ref);
+
+  final Ref _ref;
+
+  @override
+  Future<void> signOut() => _ref.read(authServiceProvider).signOut();
+}
+
+final profileAuthActionsProvider = Provider<ProfileAuthActions>((ref) {
+  return FirebaseProfileAuthActions(ref);
+});
+
+abstract class ProfileTopicCleanup {
+  Future<void> clearUniversityTopic();
+}
+
+class FirebaseProfileTopicCleanup implements ProfileTopicCleanup {
+  FirebaseProfileTopicCleanup(this._ref);
+
+  final Ref _ref;
+
+  @override
+  Future<void> clearUniversityTopic() =>
+      _ref.read(notificationServiceProvider).setUniversityTopic(null);
+}
+
+final profileTopicCleanupProvider = Provider<ProfileTopicCleanup>((ref) {
+  return FirebaseProfileTopicCleanup(ref);
+});
+
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
 
@@ -33,7 +70,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final university = ref.watch(selectedUniversityProvider).value;
     final data = userDoc.value?.data() ?? const <String, dynamic>{};
     final name = '${data['displayName'] ?? ''}';
-    final email = '${data['email'] ?? FirebaseAuth.instance.currentUser?.email ?? ''}';
+    final email = '${data['email'] ?? _authEmail() ?? ''}';
     final phone = '${data['phone'] ?? ''}';
     final photoUrl = data['photoUrl'] as String?;
     final themeMode = ref.watch(themeModeProvider);
@@ -137,10 +174,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                       const SizedBox(height: 12),
                       GlassCard(
-                        child: ListTile(
-                          leading: const Icon(Icons.logout, color: Colors.redAccent),
-                          title: const Text('Sign out', style: TextStyle(color: Colors.redAccent)),
-                          onTap: _busy ? null : _signOut,
+                        child: Semantics(
+                          button: true,
+                          enabled: !_busy,
+                          child: ListTile(
+                            key: const Key('profile-logout'),
+                            enabled: !_busy,
+                            leading: const Icon(Icons.logout, color: Colors.redAccent),
+                            title: const Text('Sign out', style: TextStyle(color: Colors.redAccent)),
+                            onTap: _busy ? null : _signOut,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -158,6 +201,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   VoidCallback? onPressedSafe(VoidCallback action) => _busy ? null : action;
+
+  /// Auth is a fallback only; a plugin failure must not break profile rendering.
+  String? _authEmail() {
+    try {
+      return FirebaseAuth.instance.currentUser?.email;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Widget _avatar(String? photoUrl, String name) {
     if (photoUrl != null && photoUrl.isNotEmpty) {
@@ -344,16 +396,49 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _signOut() async {
+    if (_busy) return;
     setState(() => _busy = true);
+
+    // Every step is independently guarded. A failed topic cleanup (or even a
+    // local sign-out failure) must never strand the user on the profile page.
+    Object? failure;
     try {
-      await ref.read(authServiceProvider).signOut();
-      await ref.read(notificationServiceProvider).setUniversityTopic(null);
-      if (mounted) context.go('/login');
+      await ref.read(profileAuthActionsProvider).signOut();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sign out failed: $e')));
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      failure = e;
     }
+    try {
+      await ref.read(profileTopicCleanupProvider).clearUniversityTopic();
+    } catch (e) {
+      failure ??= e;
+    }
+    _clearCachedSessionState();
+
+    if (mounted) {
+      if (failure != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Returned to sign in. Some cleanup could not finish.')),
+        );
+      }
+      final router = GoRouter.maybeOf(context);
+      router?.go('/login');
+      router?.refresh();
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  void _clearCachedSessionState() {
+    // Invalidating an overridden provider in a widget test is a no-op/error;
+    // swallow it so navigation still wins over cleanup.
+    try {
+      ref.invalidate(authUidProvider);
+    } catch (_) {}
+    try {
+      ref.invalidate(currentUserDocProvider);
+    } catch (_) {}
+    try {
+      ref.invalidate(selectedUniversityProvider);
+    } catch (_) {}
   }
 
   Future<void> _requestDeletion() async {

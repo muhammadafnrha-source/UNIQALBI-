@@ -2,6 +2,39 @@ import 'package:flutter/material.dart';
 
 import 'uniqalbi_logo.dart';
 
+/// Turns raw framework/plugin failures into short, actionable copy.
+///
+/// Startup screens must never show raw cast/null errors (for example
+/// "Null value") to a user; those are development details, not guidance.
+String friendlyStartupError(Object? error) {
+  final raw = error?.toString().trim() ?? '';
+  if (raw.isEmpty) return 'Please check your connection and try again.';
+  final lower = raw.toLowerCase();
+  if (lower.contains('null check operator') ||
+      lower.contains("type 'null'") ||
+      lower.contains('null value') ||
+      lower.contains('null is not a subtype') ||
+      lower.contains('not a subtype of type')) {
+    return 'A required value was not ready. Please retry or restart the app.';
+  }
+  if (lower.contains('permission') ||
+      lower.contains('unauthorized') ||
+      lower.contains('forbidden') ||
+      lower.contains('403')) {
+    return 'Your account does not have access to this feature.';
+  }
+  if (lower.contains('network') ||
+      lower.contains('socket') ||
+      lower.contains('timeout') ||
+      lower.contains('offline') ||
+      lower.contains('unavailable')) {
+    return 'Check your internet connection and try again.';
+  }
+  final oneLine = raw.replaceAll(RegExp(r'\s+'), ' ');
+  final detail = oneLine.length > 110 ? '${oneLine.substring(0, 107)}…' : oneLine;
+  return 'UniQalbi could not start. $detail';
+}
+
 /// Branded first frame shown while an app initializes (Firebase, storage, …).
 ///
 /// It is intentionally self-contained: no network calls, no heavy animation,
@@ -48,7 +81,7 @@ class BrandedStartupScreen extends StatelessWidget {
               const SizedBox(height: 28),
               if (hasError)
                 Text(
-                  '$message\n$error',
+                  '$message\n${friendlyStartupError(error)}',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Color(0xFFB3261E)),
                 )
@@ -77,6 +110,43 @@ class BrandedStartupScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Last-resort UI for an uncaught build/layout error. It is intentionally
+/// self-contained: an error boundary cannot rely on app providers or themes.
+class BrandedErrorScreen extends StatelessWidget {
+  const BrandedErrorScreen({
+    super.key,
+    this.error,
+    this.message = 'UniQalbi hit a snag',
+    this.onRetry,
+  });
+
+  final Object? error;
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Material(
+        color: const Color(0xFFFFF6EF),
+        child: BrandedStartupScreen(
+          message: message,
+          error: error,
+          onRetry: onRetry,
+        ),
+      ),
+    );
+  }
+}
+
+/// Installs a branded [ErrorWidget.builder] so a frame-one exception paints a
+/// recognisable UniQalbi error state instead of Flutter's grey/blank screen.
+void installBrandedErrorBuilder() {
+  ErrorWidget.builder = (FlutterErrorDetails details) =>
+      BrandedErrorScreen(error: details.exception);
 }
 
 /// Compact inline variant for short-lived states (e.g. auth restoration)
@@ -155,20 +225,33 @@ class _StartupGateState<T> extends State<StartupGate<T>> {
     });
   }
 
+  /// `T=void` and nullable results are legitimate for Firebase initialization.
+  /// A non-nullable `T` with no data is a bug: surface it as a branded retry
+  /// instead of throwing a raw cast error during build.
+  T _valueOf(Object? data) {
+    if (data is T) return data;
+    if (data == null && null is T) return data as T;
+    throw StateError('Initialization finished without a usable result.');
+  }
+
+  Widget _startupError(Object? error) => BrandedStartupScreen(
+        message: '${widget.message} failed',
+        error: error,
+        onRetry: _retry,
+      );
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<T>(
       future: _startup,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.done) {
-          if (snapshot.hasError) {
-            return BrandedStartupScreen(
-              message: '${widget.message} failed',
-              error: snapshot.error,
-              onRetry: _retry,
-            );
+          if (snapshot.hasError) return _startupError(snapshot.error);
+          try {
+            return widget.ready(_valueOf(snapshot.data));
+          } catch (error) {
+            return _startupError(error);
           }
-          return widget.ready(snapshot.data as T);
         }
         return BrandedStartupScreen(message: widget.message);
       },

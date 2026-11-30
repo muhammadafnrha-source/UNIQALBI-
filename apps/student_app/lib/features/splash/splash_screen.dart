@@ -24,24 +24,20 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     final userDoc = ref.watch(currentUserDocProvider);
 
     if (auth.hasError || userDoc.hasError) {
-      return Scaffold(
-        backgroundColor: const Color(0xFFFFF6EF),
-        body: Center(
-          child: ErrorState(
-            message: 'Could not restore your session: ${auth.error ?? userDoc.error}',
-            onRetry: () {
-              ref.invalidate(authUidProvider);
-              ref.invalidate(currentUserDocProvider);
-              setState(() => _navigated = null);
-            },
-          ),
-        ),
+      return BrandedStartupScreen(
+        message: 'Could not restore your session',
+        error: auth.error ?? userDoc.error,
+        onRetry: () {
+          ref.invalidate(authUidProvider);
+          ref.invalidate(currentUserDocProvider);
+          setState(() => _navigated = null);
+        },
       );
     }
 
     if (!auth.isLoading && !userDoc.isLoading) {
       final uid = auth.value;
-      final universityId = userDoc.value?.data()?['universityId'] as String?;
+      final universityId = _stringField(userDoc.value?.data(), 'universityId');
       final target = uid == null
           ? '/login'
           : (userDoc.value?.exists == true && universityId != null && universityId.isNotEmpty)
@@ -73,4 +69,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
       ),
     );
   }
+}
+
+/// Firestore payloads can contain stale/malformed values; never cast them in a
+/// startup widget. Missing or non-string ids simply mean "no university yet".
+String? _stringField(Object? data, String key) {
+  if (data is! Map) return null;
+  final value = data[key];
+  return value is String && value.isNotEmpty ? value : null;
 }

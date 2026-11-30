@@ -28,7 +28,11 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   installGlobalErrorBuilder();
   if (!kIsWeb) {
-    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+    try {
+      FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+    } catch (_) {
+      // Push registration must never hold up the branded first frame.
+    }
   }
 
   runApp(StartupGate<void>(

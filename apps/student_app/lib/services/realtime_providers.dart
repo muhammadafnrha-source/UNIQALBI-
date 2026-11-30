@@ -213,10 +213,59 @@ final ownNotificationsStreamProvider = StreamProvider<List<AppNotification>>((re
           .toList());
 });
 
-/// University-scoped, active UniqSnap stories. Metadata comes from Firestore;
-/// media stays in ephemeral R2 and is fetched only through a short-lived signed
-/// URL issued by `/api/uniqsnap/:id/open`. Expired snaps are filtered on the
-/// client as well, so a lagging Worker cleanup cannot keep them in the tray.
+const Duration _uniqsnapFeedRefreshInterval = Duration(seconds: 30);
+
+/// The exact tenant/audience/status query permitted by `firestore.rules`.
+/// Keeping every rule predicate in the query is required: Firestore rejects a
+/// snapshot query if any document it could return is not readable by the rules.
+Query<Map<String, dynamic>> _uniqsnapTrayQuery(String universityId) {
+  return FirebaseFirestore.instance
+      .collection('uniqsnap')
+      .where('universityId', isEqualTo: universityId)
+      .where('audience', isEqualTo: 'university')
+      .where('status', isEqualTo: 'active')
+      .orderBy('createdAt', descending: true);
+}
+
+/// Shared normalisation for Worker rows and Firestore snapshots. Expired,
+/// deleted and already-consumed snaps are filtered here as well so a lagging
+/// Worker cleanup can never keep them in the tray.
+List<UniqSnap> _uniqSnapStories(
+  Iterable<Map<String, dynamic>> rows, {
+  required String uid,
+}) {
+  final now = DateTime.now();
+  final visible = rows
+      .where((data) =>
+          uniqSnapVisible(data, now) && '${data['deletionStatus'] ?? ''}' != 'deleted')
+      .toList();
+  visible.sort((a, b) {
+    final left = parseSnapDate(a['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final right = parseSnapDate(b['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
+    return right.compareTo(left);
+  });
+  return visible.map((data) {
+    final senderId = '${data['senderId'] ?? ''}';
+    // Firestore Timestamps are normalised to ISO strings for the shared model.
+    return UniqSnap.fromJson(<String, dynamic>{
+      ...data,
+      'id': '${data['id'] ?? ''}',
+      'senderId': senderId,
+      'recipientId': '${data['recipientId'] ?? ''}',
+      'expiresAt': (parseSnapDate(data['expiresAt']) ?? now.add(const Duration(hours: 24)))
+          .toIso8601String(),
+      'createdAt': (parseSnapDate(data['createdAt']) ?? now).toIso8601String(),
+      'isOwn': senderId == uid,
+    });
+  }).toList();
+}
+
+/// University-scoped, active UniqSnap stories. Live Firestore snapshots are
+/// preferred, but the tenant predicate in the rules reads the caller's user
+/// document. Firestore cannot always prove that predicate for a query, so any
+/// rules/index failure silently switches to the privileged Worker feed. The
+/// feed is refreshable (`ref.invalidate`) and refreshes periodically; only a
+/// genuine Worker/API failure surfaces as a stream error to the UI.
 final uniqsnapInboxStreamProvider = StreamProvider<List<UniqSnap>>((ref) {
   final uid = ref.watch(authUidProvider).value;
   final universityId =
@@ -224,77 +273,77 @@ final uniqsnapInboxStreamProvider = StreamProvider<List<UniqSnap>>((ref) {
   if (uid == null || universityId.isEmpty) {
     return Stream.value(const <UniqSnap>[]);
   }
-  return FirebaseFirestore.instance
-      .collection('uniqsnap')
-      .where('universityId', isEqualTo: universityId)
-      .where('status', isEqualTo: 'active')
-      .orderBy('createdAt', descending: true)
-      .snapshots()
-      .map((snapshot) {
-    final now = DateTime.now();
-    final visible = snapshot.docs.where((doc) {
-      final data = snapshotData(doc);
-      return uniqSnapVisible(data, now) && '${data['deletionStatus'] ?? ''}' != 'deleted';
-    }).toList();
-    visible.sort((a, b) {
-      final left = parseSnapDate(snapshotData(a)['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final right = parseSnapDate(snapshotData(b)['createdAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return right.compareTo(left);
-    });
-    return visible.map((doc) {
-      final data = snapshotData(doc);
-      // Firestore Timestamps are normalised to ISO strings for the shared model.
-      final normalised = <String, dynamic>{
-        ...data,
-        'id': '${data['id'] ?? doc.id}',
-        'senderId': '${data['senderId'] ?? ''}',
-        'recipientId': '${data['recipientId'] ?? ''}',
-        'expiresAt': (parseSnapDate(data['expiresAt']) ?? now.add(const Duration(hours: 24)))
-            .toIso8601String(),
-        'createdAt': (parseSnapDate(data['createdAt']) ?? now).toIso8601String(),
-        'isOwn': data['senderId'] == uid,
-      };
-      return UniqSnap.fromJson(normalised);
-    }).toList();
-  });
+  final service = ref.read(uniqsnapServiceProvider);
+
+  Stream<List<UniqSnap>> workerFeed() async* {
+    var hasData = false;
+    while (true) {
+      try {
+        final snaps = _uniqSnapStories(await service.feed(), uid: uid);
+        hasData = true;
+        yield snaps;
+      } catch (error) {
+        if (!hasData) {
+          // No cached feed to show: this is a genuine Worker/API failure.
+          throw StateError('Could not load UniqSnap feed: $error');
+        }
+        // A refresh failure keeps the last successful feed visible.
+      }
+      await Future<void>.delayed(_uniqsnapFeedRefreshInterval);
+    }
+  }
+
+  Stream<List<UniqSnap>> stories() async* {
+    try {
+      await for (final snapshot in _uniqsnapTrayQuery(universityId).snapshots()) {
+        yield _uniqSnapStories(snapshot.docs.map((doc) {
+          final data = snapshotData(doc);
+          return <String, dynamic>{...data, 'id': '${data['id'] ?? doc.id}'};
+        }), uid: uid);
+      }
+      return;
+    } catch (_) {
+      // Permission/index failures are expected on tenants where the rule's
+      // get() of the caller's user document cannot be proven by the query.
+      // Never forward them to the UI; the Worker feed is the source of truth.
+    }
+    yield* workerFeed();
+  }
+
+  return stories();
 });
 
 /// Ids of active snaps already viewed by the signed-in student. The screen
 /// combines this stream with the story feed to hide viewed snaps immediately.
+///
+/// The old `viewerId == uid` collection query could not be proven against the
+/// rules (and needed a composite index), so a permission error could escape to
+/// the tray. Reading the deterministic `<snapId>_<viewerId>` view documents
+/// through the service removes that failure mode entirely. Views are cosmetic:
+/// any failure yields an empty set and never blocks stories.
 final uniqsnapViewsStreamProvider = StreamProvider<Set<String>>((ref) {
   final uid = ref.watch(authUidProvider).value;
   if (uid == null) return Stream.value(const <String>{});
 
   Stream<Set<String>> views() async* {
     try {
-      await for (final snapshot in FirebaseFirestore.instance
-          .collection('uniqsnap_views')
-          .where('viewerId', isEqualTo: uid)
-          .snapshots()) {
-        yield snapshot.docs
-            .map((doc) => '${doc.data()['snapId'] ?? ''}')
-            .where((id) => id.isNotEmpty)
-            .toSet();
-      }
-    } catch (_) {
-      // Rules or a missing index can reject the collection query. Fall back to
-      // deterministic per-snap document reads in the service.
       final service = ref.read(uniqsnapServiceProvider);
-      var ids = ref.read(uniqsnapInboxStreamProvider).value
+      var ids = ref
+              .read(uniqsnapInboxStreamProvider)
+              .value
               ?.map((snap) => snap.id)
+              .where((id) => id.isNotEmpty)
               .toList() ??
           <String>[];
       if (ids.isEmpty) {
-        try {
-          ids = (await service.feed())
-              .map((snap) => '${snap['id'] ?? ''}')
-              .where((id) => id.isNotEmpty)
-              .toList();
-        } catch (_) {
-          ids = <String>[];
-        }
+        ids = (await service.feed())
+            .map((snap) => '${snap['id'] ?? ''}')
+            .where((id) => id.isNotEmpty)
+            .toList();
       }
       yield await service.viewedSnapIds(uid, ids);
+    } catch (_) {
+      yield const <String>{};
     }
   }
 

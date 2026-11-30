@@ -38,12 +38,45 @@ void main() {
     ));
 
     await tester.pumpAndSettle();
-    expect(find.textContaining('offline'), findsOneWidget);
+    expect(find.textContaining('Check your internet connection'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
 
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(attempts, 2);
     expect(find.text('READY'), findsOneWidget);
+  });
+
+  testWidgets('StartupGate paints ready when a nullable result completes with null', (tester) async {
+    final completer = Completer<Object?>();
+    await tester.pumpWidget(MaterialApp(
+      home: StartupGate<Object?>(
+        initializer: () => completer.future,
+        ready: (value) => Text('VALUE $value'),
+      ),
+    ));
+
+    completer.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('VALUE null'), findsOneWidget);
+    expect(find.byType(UniQalbiLogo), findsNothing);
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('Global error screen is branded and hides raw null errors', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: BrandedErrorScreen(error: StateError('Null value')),
+    ));
+
+    expect(find.byType(UniQalbiLogo), findsOneWidget);
+    expect(find.textContaining('A required value was not ready'), findsOneWidget);
+    expect(find.textContaining('Null value'), findsNothing);
+  });
+
+  test('friendlyStartupError rewrites raw cast/null errors', () {
+    expect(
+      friendlyStartupError(StateError('type \'Null\' is not a subtype of type \'User\' in type cast')),
+      contains('A required value was not ready'),
+    );
   });
 }

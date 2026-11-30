@@ -131,6 +131,43 @@ void main() {
     expect(find.textContaining('Study day'), findsWidgets);
     expect(find.textContaining('2 snaps left'), findsOneWidget);
   });
+
+  testWidgets('UniqSnap tray excludes expired university snaps', (tester) async {
+    final now = DateTime.now();
+    await tester.pumpWidget(_app(
+      const UniqSnapInboxScreen(),
+      [
+        uniqsnapInboxStreamProvider.overrideWith(
+          (ref) => Stream.value(<UniqSnap>[
+            UniqSnap(
+              id: 'expired',
+              senderId: 'student-2',
+              senderDisplayName: 'Expired Sender',
+              mediaType: 'photo',
+              status: 'active',
+              createdAt: now,
+              expiresAt: now.subtract(const Duration(minutes: 1)),
+            ),
+            UniqSnap(
+              id: 'live',
+              senderId: 'student-3',
+              senderDisplayName: 'Live Sender',
+              mediaType: 'photo',
+              status: 'active',
+              createdAt: now,
+              expiresAt: now.add(const Duration(minutes: 30)),
+            ),
+          ]),
+        ),
+        uniqsnapViewsStreamProvider.overrideWith((ref) => Stream.value(const <String>{})),
+        uniqsnapServiceProvider.overrideWithValue(FakeUniqSnapService()),
+      ],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live Sender'), findsOneWidget);
+    expect(find.text('Expired Sender'), findsNothing);
+  });
 }
 
 class FakeUniqSnapService extends UniqSnapService {

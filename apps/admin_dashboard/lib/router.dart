@@ -1,5 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uniqalbi_design_system/design_system.dart';
 import 'shell.dart';
 import 'services/admin_auth.dart';
 import 'pages/overview_page.dart';
@@ -87,5 +89,12 @@ final adminRouterProvider = Provider<GoRouter>((ref) {
         ],
       ),
     ],
+    errorBuilder: (context, state) => Scaffold(
+      appBar: const GlassAppBar(title: 'Page unavailable'),
+      body: ErrorState(
+        message: 'This page could not be opened: ${state.uri}',
+        onRetry: () => context.go('/overview'),
+      ),
+    ),
   );
 });

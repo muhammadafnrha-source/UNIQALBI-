@@ -194,7 +194,20 @@ bool isPrivilegedRole(String role) => dashboardAdminRoles.contains(role);
 
 
 class AdminAuthGate extends ChangeNotifier {
-  AdminSession _session = const AdminSession(resolving: true);
+  AdminSession _session;
+
+  AdminAuthGate() : _session = const AdminSession(resolving: true) {
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((_) => refresh());
+    // Claims can be refreshed/changed without authStateChanges firing (for
+    // example after an admin grants a new role). idTokenChanges covers that.
+    _tokenSubscription = FirebaseAuth.instance.idTokenChanges().listen((_) => refresh());
+    refresh();
+  }
+
+  /// Test seam: seeds a session without touching Firebase plugins. The router
+  /// can then be pumped with a deterministic signed-out/admin session.
+  AdminAuthGate.withSession(AdminSession session) : _session = session;
+
   AdminSession get session => _session;
 
   void _setSession(AdminSession next) {
@@ -205,14 +218,6 @@ class AdminAuthGate extends ChangeNotifier {
   StreamSubscription<User?>? _authSubscription;
   StreamSubscription<User?>? _tokenSubscription;
   int _generation = 0;
-
-  AdminAuthGate() {
-    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((_) => refresh());
-    // Claims can be refreshed/changed without authStateChanges firing (for
-    // example after an admin grants a new role). idTokenChanges covers that.
-    _tokenSubscription = FirebaseAuth.instance.idTokenChanges().listen((_) => refresh());
-    refresh();
-  }
 
   Future<void> refresh() async {
     final generation = ++_generation;

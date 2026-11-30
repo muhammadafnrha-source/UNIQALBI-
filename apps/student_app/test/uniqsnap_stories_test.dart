@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uniqalbi_api_client/api_client.dart';
 import 'package:uniqalbi_shared_models/shared_models.dart';
+import 'package:uniqalbi_student_app/features/university/university_providers.dart';
 import 'package:uniqalbi_student_app/features/uniqsnap/uniqsnap_camera_screen.dart';
 import 'package:uniqalbi_student_app/features/uniqsnap/uniqsnap_inbox_screen.dart';
 import 'package:uniqalbi_student_app/services/realtime_providers.dart';
@@ -73,6 +74,32 @@ class StoryFakeService extends UniqSnapService {
   @override
   Future<void> viewEnd(String id, String sessionId) async {
     endedSessions.add(sessionId);
+  }
+}
+
+/// Fake Worker used by the views-stream tests. View state comes from
+/// deterministic service reads so a rules/index failure cannot block the tray.
+class ViewsFallbackService extends UniqSnapService {
+  ViewsFallbackService({this.viewed = const <String>{'s1'}, this.failViews = false})
+      : super(ApiClient(baseUrl: 'http://test', tokenProvider: () async => null));
+
+  final Set<String> viewed;
+  final bool failViews;
+  final List<String> requestedIds = <String>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> feed() async => <Map<String, dynamic>>[
+        <String, dynamic>{'id': 's1'},
+        <String, dynamic>{'id': 's2'},
+      ];
+
+  @override
+  Future<Set<String>> viewedSnapIds(String viewerId, Iterable<String> snapIds) async {
+    requestedIds.addAll(snapIds);
+    if (failViews) {
+      throw StateError('[cloud_firestore/permission-denied] view docs unavailable');
+    }
+    return viewed;
   }
 }
 
@@ -251,5 +278,107 @@ void main() {
 
     await tester.pumpAndSettle();
     expect(find.text('Maya'), findsNothing);
+  });
+
+  group('views stream fallback', () {
+    ProviderContainer containerFor(ViewsFallbackService service) => ProviderContainer(
+          overrides: <Override>[
+            authUidProvider.overrideWith((ref) => Stream.value('student-1')),
+            uniqsnapServiceProvider.overrideWithValue(service),
+            uniqsnapInboxStreamProvider.overrideWith(
+              (ref) => Stream.value(const <UniqSnap>[]),
+            ),
+          ],
+        );
+
+    Future<Set<String>> readViews(ProviderContainer container) async {
+      // StreamProvider state is populated on the next microtask. Prime auth and
+      // subscribe before awaiting the first value so the test is deterministic
+      // even after earlier widget tests have run in the same isolate.
+      container.read(authUidProvider);
+      await Future<void>.delayed(Duration.zero);
+      final subscription = container.listen(uniqsnapViewsStreamProvider, (_, __) {});
+      try {
+        return await container.read(uniqsnapViewsStreamProvider.future);
+      } finally {
+        subscription.close();
+      }
+    }
+
+    test('uses deterministic view ids from the service', () async {
+      final service = ViewsFallbackService();
+      final container = containerFor(service);
+      addTearDown(container.dispose);
+
+      final ids = await readViews(container);
+      expect(ids, <String>{'s1'});
+      expect(service.requestedIds, contains('s1'));
+      expect(container.read(uniqsnapViewsStreamProvider).hasError, isFalse);
+    });
+
+    test('swallows Firestore permission errors and yields an empty set', () async {
+      final container = containerFor(ViewsFallbackService(failViews: true));
+      addTearDown(container.dispose);
+      final ids = await readViews(container);
+      expect(ids, isEmpty);
+      expect(container.read(uniqsnapViewsStreamProvider).hasError, isFalse);
+    });
+  });
+
+  testWidgets('expired snaps are excluded from the tray', (tester) async {
+    await tester.pumpWidget(_app(
+      const UniqSnapInboxScreen(),
+      _storyOverrides(
+        snaps: <UniqSnap>[
+          storySnap(
+            id: 'expired',
+            senderName: 'Expired Sender',
+            expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
+          ),
+        ],
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No snaps yet'), findsOneWidget);
+    expect(find.text('Expired Sender'), findsNothing);
+  });
+
+  testWidgets('a stale Firestore permission error does not block the tray', (tester) async {
+    await tester.pumpWidget(_app(
+      const UniqSnapInboxScreen(),
+      <Override>[
+        uniqsnapInboxStreamProvider.overrideWith(
+          (ref) => Stream<List<UniqSnap>>.error(
+            StateError('[cloud_firestore/permission-denied] Missing or insufficient permissions'),
+          ),
+        ),
+        uniqsnapViewsStreamProvider.overrideWith((ref) => Stream.value(const <String>{})),
+        uniqsnapServiceProvider.overrideWithValue(StoryFakeService()),
+      ],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Could not load stories'), findsNothing);
+    expect(find.text('No snaps yet'), findsOneWidget);
+  });
+
+  testWidgets('a genuine Worker failure surfaces an error with retry', (tester) async {
+    await tester.pumpWidget(_app(
+      const UniqSnapInboxScreen(),
+      <Override>[
+        uniqsnapInboxStreamProvider.overrideWith(
+          (ref) => Stream<List<UniqSnap>>.error(StateError('Worker offline')),
+        ),
+        uniqsnapViewsStreamProvider.overrideWith((ref) => Stream.value(const <String>{})),
+        uniqsnapServiceProvider.overrideWithValue(StoryFakeService()),
+      ],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Could not load stories: Bad state: Worker offline'),
+      findsOneWidget,
+    );
   });
 }

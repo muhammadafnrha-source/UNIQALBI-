@@ -6,7 +6,8 @@ import type { Context, Next } from "hono";
 import type { Env, Variables, AuthedUser, ProviderProfile } from "../types";
 import { Errors } from "../types";
 import { verifyFirebaseIdToken } from "../security/firebaseAuth";
-import { getDocument } from "../services/firestoreDocs";
+import { isSupportedServiceKey } from "../services/catalog";
+import { getDocument, listDocuments } from "../services/firestoreDocs";
 
 export const ADMIN_ROLES = [
   "super_admin",
@@ -240,9 +241,101 @@ export async function requireActiveProvider(c: AppContext, next: Next) {
   await next();
 }
 
-/** Validate that a provider may act on a listing's service category. */
+/** Public catalog aliases must not create false denials for the same service. */
+export function canonicalServiceKey(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase();
+  if (!key) return null;
+  if (key === "housing") return "accommodation";
+  if (key === "health") return "healthcare";
+  return key;
+}
+
+/**
+ * Providers may be assigned by catalog key or by the real
+ * `service_categories` document id. Accept both arrays; arbitrary document ids
+ * are resolved separately via `resolveProviderServiceKeys`.
+ */
+export function providerCategoryValues(profile: ProviderProfile): string[] {
+  const values = new Set<string>();
+  for (const raw of [...profile.serviceCategoryKeys, ...profile.serviceCategoryIds]) {
+    const key = canonicalServiceKey(raw);
+    if (key) values.add(key);
+  }
+  return [...values];
+}
+
+/** Synchronous assignment check for values that are already service keys. */
 export function assertProviderCategory(profile: ProviderProfile, serviceKey: string): void {
-  if (!profile.serviceCategoryKeys.includes(serviceKey)) {
+  const key = canonicalServiceKey(serviceKey);
+  if (!key) throw Errors.validation("Invalid service category");
+  const allowed = providerCategoryValues(profile).filter((value) => isSupportedServiceKey(value));
+  if (!allowed.includes(key)) {
     throw Errors.forbidden(`Provider is not assigned to ${serviceKey}`);
   }
+}
+
+function providerFromContext(c: AppContext): ProviderProfile {
+  const value = c.get("providerProfile") as ProviderProfile | undefined;
+  if (!value) throw Errors.forbidden("Provider profile unavailable");
+  return value;
+}
+
+/**
+ * Resolve every assignment to a canonical, supported service key. Assignment
+ * ids that are real Firestore document ids are mapped through the catalogue;
+ * unknown ids are ignored so an assignment can never broaden access.
+ */
+export async function resolveProviderServiceKeys(c: AppContext): Promise<string[]> {
+  const profile = providerFromContext(c);
+  const values = providerCategoryValues(profile);
+  const keys = new Set(values.filter((value) => isSupportedServiceKey(value)));
+  if (keys.size === values.length) return [...keys];
+
+  // Some deployments store opaque service_categories document ids rather than
+  // keys. Map only ids that are actually assigned to this provider.
+  const assigned = new Set(values);
+  try {
+    const docs = await listDocuments(c.env, "service_categories?pageSize=500");
+    for (const doc of docs) {
+      const docId = String(doc.id ?? "");
+      const docKey = canonicalServiceKey(doc.key ?? doc.id);
+      if (!docKey || !isSupportedServiceKey(docKey)) continue;
+      if (assigned.has(docId) || assigned.has(docKey)) keys.add(docKey);
+    }
+  } catch {
+    // A catalogue read failure is a denial, never a grant, for opaque ids.
+  }
+  return [...keys];
+}
+
+/**
+ * Full assignment check used by mutations. `categoryId` is optional; when it
+ * names a real service_categories document it must belong to the assigned
+ * service key.
+ */
+export async function assertProviderCategoryAssignment(
+  c: AppContext,
+  serviceKey: string,
+  categoryId?: string | null,
+): Promise<void> {
+  const key = canonicalServiceKey(serviceKey);
+  if (!key || !isSupportedServiceKey(key)) {
+    throw Errors.validation("Invalid service category");
+  }
+  const keys = await resolveProviderServiceKeys(c);
+  if (keys.includes(key)) return;
+
+  if (categoryId) {
+    const profile = providerFromContext(c);
+    const assigned = new Set(providerCategoryValues(profile));
+    const docs = await listDocuments(c.env, "service_categories?pageSize=500").catch(() => []);
+    const match = docs.some((doc) => {
+      if (String(doc.id ?? "") !== categoryId) return false;
+      const docKey = canonicalServiceKey(doc.key ?? doc.id);
+      return docKey === key && (assigned.has(categoryId) || assigned.has(docKey ?? ""));
+    });
+    if (match) return;
+  }
+  throw Errors.forbidden(`Provider is not assigned to ${serviceKey}`);
 }
